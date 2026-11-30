@@ -1,8 +1,0 @@
-{
-  "name": "tarout-sales-bot",
-  "version": "3.0.0",
-  "main": "index.js",
-  "scripts": { "start": "node index.js" },
-  "engines": { "node": ">=18" },
-  "dependencies": { "express": "^4.19.2" }
-}
