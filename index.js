@@ -1,14 +1,22 @@
-// TarOut WhatsApp sales bot v2 (Meta WhatsApp Cloud API, no third-party platform)
-// Flow: greeting -> pick format -> pick pack -> name -> address + pincode -> payment link
-// Needs Node 18+. Secrets come from environment variables, never typed in this file.
+// TarOut WhatsApp sales bot v3 (Meta WhatsApp Cloud API + Shopify checkout)
+// Flow: greeting -> who is it for -> format -> safety check -> pack -> name -> address + pincode
+//       -> confirm -> prefilled Shopify checkout link -> reminders -> "payment received" message
+// Needs Node 18+. No new npm packages needed. Secrets come from environment variables only.
 
 const express = require("express");
+const crypto = require("crypto");
 const app = express();
-app.use(express.json());
+// keep the raw body so webhook signatures (Meta and Shopify) can be verified
+app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = buf; } }));
 
+// ----- required environment variables (set in Render > Environment) -----
 const VERIFY_TOKEN = process.env.VERIFY_TOKEN;       // any secret word you choose
 const WA_TOKEN = process.env.WHATSAPP_TOKEN;         // permanent System User token
 const PHONE_NUMBER_ID = process.env.PHONE_NUMBER_ID; // Phone number ID of +91 98854 24838
+// ----- optional environment variables (each one switches on a feature) -----
+const APP_SECRET = process.env.APP_SECRET;                         // Meta app secret: verifies calls really come from Meta
+const SHOPIFY_WEBHOOK_SECRET = process.env.SHOPIFY_WEBHOOK_SECRET; // enables the "payment received" WhatsApp message
+const LEAD_WEBHOOK_URL = process.env.LEAD_WEBHOOK_URL;             // Google Apps Script / Zapier URL that stores leads in a Sheet
 const GRAPH = "https://graph.facebook.com/v21.0";
 
 // ===================== EDIT THIS SECTION =====================
@@ -17,9 +25,9 @@ const DISCOUNT_CODE = ""; // optional, e.g. "WELCOME10" (must exist in Shopify).
 
 // Shopify variant IDs: Products > open product > click a variant > number at end of the page address
 const VARIANTS = {
-  syrup:  { kickstart: "PASTE_ID", ritual: "PASTE_ID", lifestyle: "PASTE_ID" },
-  bags:   { kickstart: "PASTE_ID", ritual: "PASTE_ID", lifestyle: "PASTE_ID" },
-  powder: { kickstart: "PASTE_ID", ritual: "PASTE_ID", lifestyle: "PASTE_ID" },
+  syrup:  { kickstart: "47011801497799", ritual: "47011801530567", lifestyle: "47011801563335" },
+  bags:   { kickstart: "47011801268423", ritual: "47011801301191", lifestyle: "47011801333959" },
+  powder: { kickstart: "47011801366727", ritual: "47011801399495", lifestyle: "47011801432263" },
 };
 
 const FORMATS = {
@@ -35,7 +43,11 @@ const PACKS = {
 };
 
 const DELIVERY_HYD = "Hyderabad: 1-3 working days.";
-const DELIVERY_OTHER = "Other cities: [ADD YOUR DELIVERY TIME].";
+const DELIVERY_OTHER = "Other cities: our team will confirm the timeline.";
+
+// Reminder timing (only sent if the customer got a payment link but has not paid)
+const NUDGE_1_MS = 2 * 60 * 60 * 1000;   // 2 hours after the link
+const NUDGE_2_MS = 20 * 60 * 60 * 1000;  // 20 hours after the link (must stay under 24h: WhatsApp's free-reply window)
 
 const TEXT = {
   welcome: "Hi! Welcome to TarOut 🌿\nAyurvedic herbal tea and syrup, made in India. How can we help you today?",
@@ -43,26 +55,32 @@ const TEXT = {
     "Ingredients differ by product and format, so please check the composition and directions printed on your pack.\n" +
     "Some tea formulations list green tea, which contains caffeine.\n" +
     "If you have a health condition, are pregnant or take medication, please consult a qualified healthcare professional before use.",
+  formatHelp:
+    "Here is how the three formats differ:\n" +
+    "• Herbal Syrup (200 ml): ready to take, no preparation\n" +
+    "• Herbal Tea Bags (20 per pack): brew like regular tea\n" +
+    "• Herbal Tea Powder (100 g): loose powder you prepare yourself\n" +
+    "Directions for each are printed on the pack. Pick whichever fits your routine.",
   delivery:
     "Orders are processed within 24 hours.\n" + DELIVERY_HYD + "\n" + DELIVERY_OTHER + "\n" +
     "For order status, please send your order number and our team will check it for you.",
   payment:
     "Checkout is prepaid: UPI, all major cards and wallets.\nCash on Delivery is not available at the moment.",
   returns:
-    "[ADD A SHORT SUMMARY OF YOUR RETURN / REFUND RULES]\n" + SITE + "/policies/refund-policy",
+    "Please read our return and refund policy here:\n" + SITE + "/policies/refund-policy\nFor help with a specific order, type TALK and our team will assist.",
   human:
-    "Sure, our team will reply here as soon as possible. [ADD YOUR HOURS, e.g. Mon-Sat 10 am-7 pm]",
+    "Sure, our team will reply here as soon as possible.",
   fallback: "Sorry, I didn't understand that. Please choose an option below, or type MENU.",
 };
 
-// Typed words -> answer. First match wins.
+// Typed words -> answer. First match wins. (Common Hindi words included.)
 const KEYWORDS = [
-  ["human", /human|agent|person|call me|talk|complaint|support|problem|issue/],
+  ["human", /human|agent|person|call me|talk|complaint|support|problem|issue|baat/],
   ["returns", /return|refund|replace|cancel|damage|wrong/],
-  ["payment", /cod|cash|payment|pay\b|upi|card/],
-  ["delivery", /deliver|shipping|ship|dispatch|track|courier|where is|status/],
-  ["ingredients", /ingredient|herb|caffeine|sugar|how to|how do|use|dose|directions|safe|pregnan/],
-  ["shop", /price|cost|\brate\b|buy|order|syrup|\btea\b|powder|\bbags?\b|\bpacks?\b|offer|purchase/],
+  ["payment", /\bcod\b|cash|payment|pay\b|upi|card/],
+  ["delivery", /deliver|shipping|ship|dispatch|track|courier|where is|status|kab aa|kab tak/],
+  ["ingredients", /ingredient|herb|caffeine|sugar|how to|how do|\buse\b|dose|directions|safe|pregnan/],
+  ["shop", /price|cost|\brate\b|buy|order|syrup|\btea\b|powder|\bbags?\b|\bpacks?\b|offer|purchase|kitna|daam|kimat|chahiye|kharid/],
   ["welcome", /^(hi|hii|hello|hey|hlo|menu|start|namaste)\b/],
 ];
 // ===================== END OF EDIT SECTION =====================
@@ -70,17 +88,38 @@ const KEYWORDS = [
 const HUMAN_MUTE_MS = 12 * 60 * 60 * 1000;   // bot stays quiet 12h after "Talk to us"
 const SESSION_MS = 24 * 60 * 60 * 1000;      // forget an unfinished order after 24h
 const mutedUntil = new Map(); // phone -> timestamp
-const sessions = new Map();   // phone -> { step, format, pack, name, updated }
+const sessions = new Map();   // phone -> { step, audience, format, pack, name, address, pin, updated }
+const pending = new Map();    // phone -> { link, label, total } for customers who got a link but have not paid
+const nudgeTimers = new Map();// phone -> [timeouts]
 const seen = new Set();       // message ids already handled
+
+// ---------- lead log (console + optional Google Sheet) ----------
+function logLead(event, from, s = {}) {
+  const row = {
+    time: new Date().toISOString(), event, phone: from,
+    audience: s.audience || "", format: s.format || "", pack: s.pack || "",
+    name: s.name || "", pin: s.pin || "", address: s.address || "",
+  };
+  console.log("LEAD", JSON.stringify(row));
+  if (LEAD_WEBHOOK_URL) {
+    fetch(LEAD_WEBHOOK_URL, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(row),
+    }).catch((e) => console.error("Lead webhook failed:", e.message));
+  }
+}
 
 // ---------- sending ----------
 async function send(to, payload) {
-  const res = await fetch(`${GRAPH}/${PHONE_NUMBER_ID}/messages`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${WA_TOKEN}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ messaging_product: "whatsapp", to, ...payload }),
-  });
-  if (!res.ok) console.error("Send failed:", res.status, await res.text());
+  try {
+    const res = await fetch(`${GRAPH}/${PHONE_NUMBER_ID}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${WA_TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ messaging_product: "whatsapp", to, ...payload }),
+    });
+    if (!res.ok) console.error("Send failed:", res.status, await res.text());
+  } catch (e) {
+    console.error("Send error:", e.message);
+  }
 }
 const sendText = (to, body) => send(to, { type: "text", text: { body, preview_url: true } });
 
@@ -117,16 +156,31 @@ const sendNextSteps = (to) =>
     { id: "human", title: "Talk to us" },
   ]);
 
+const sendWho = (to) =>
+  sendButtons(to, "Great! A quick question so we can guide you: who is this for?", [
+    { id: "who_smoker", title: "Smoker / ex-smoker" },
+    { id: "who_city", title: "City air / commute" },
+    { id: "who_family", title: "For my family" },
+  ]);
+
 const sendFormats = (to) =>
-  sendList(to, "Which format would you like?", "Choose format",
-    Object.entries(FORMATS).map(([key, f]) => ({ id: "fmt_" + key, title: f.name, description: f.note })));
+  sendList(to, "Which format would you like?", "Choose format", [
+    ...Object.entries(FORMATS).map(([key, f]) => ({ id: "fmt_" + key, title: f.name, description: f.note })),
+    { id: "fmt_help", title: "Help me choose", description: "See how the formats differ" },
+  ]);
+
+const sendSafety = (to) =>
+  sendButtons(to, "One last check: are you pregnant, taking regular medication, or do you have a health condition?", [
+    { id: "safe_ok", title: "No, continue" },
+    { id: "safe_yes", title: "Yes, one applies" },
+  ]);
 
 const sendPacks = (to, format) =>
   sendButtons(
     to,
     `${FORMATS[format].name}: choose a pack\n` +
       `• Kickstart: 1 pack, ₹399\n` +
-      `• Ritual: 3 packs, ₹1,050 (save ₹${PACKS.ritual.save}), most popular\n` +
+      `• Ritual: 3 packs, ₹1,050 (save ₹${PACKS.ritual.save}), most popular ⭐\n` +
       `• Lifestyle: 5 packs, ₹1,650 (save ₹${PACKS.lifestyle.save})`,
     Object.entries(PACKS).map(([key, p]) => ({ id: "pack_" + key, title: p.title }))
   );
@@ -140,16 +194,17 @@ function session(from) {
   return s;
 }
 const reset = (from) => sessions.set(from, { step: "menu", updated: Date.now() });
+const last10 = (p) => String(p || "").replace(/\D/g, "").slice(-10);
 
-function cartLink(s, from, address, pin) {
+function cartLink(s, from) {
   const vid = VARIANTS[s.format]?.[s.pack];
   if (!/^\d+$/.test(String(vid))) return `${SITE}/collections/all`; // IDs not filled in yet
   const parts = s.name.trim().split(/\s+/);
   const p = new URLSearchParams();
   p.set("checkout[shipping_address][first_name]", parts[0]);
   if (parts.length > 1) p.set("checkout[shipping_address][last_name]", parts.slice(1).join(" "));
-  p.set("checkout[shipping_address][address1]", address.slice(0, 200));
-  p.set("checkout[shipping_address][zip]", pin);
+  p.set("checkout[shipping_address][address1]", s.address.slice(0, 200));
+  p.set("checkout[shipping_address][zip]", s.pin);
   p.set("checkout[shipping_address][country]", "India");
   p.set("checkout[shipping_address][phone]", "+" + from);
   if (DISCOUNT_CODE) p.set("discount", DISCOUNT_CODE);
@@ -158,19 +213,43 @@ function cartLink(s, from, address, pin) {
   return `${SITE}/cart/${vid}:1?${p.toString()}`;
 }
 
-async function finishOrder(from, s, address, pin) {
+// ---------- reminders (free-form messages are allowed for 24h after the customer's last message) ----------
+function clearNudges(from) {
+  (nudgeTimers.get(from) || []).forEach(clearTimeout);
+  nudgeTimers.delete(from);
+}
+function scheduleNudges(from) {
+  clearNudges(from);
+  const t1 = setTimeout(() => {
+    const p = pending.get(from);
+    if (!p) return;
+    sendButtons(from, `Your ${p.label} order (₹${p.total}) is ready and waiting 🌿\nNeed any help completing it?`, [
+      { id: "resend_link", title: "Send link again" },
+      { id: "human", title: "Talk to us" },
+    ]);
+  }, NUDGE_1_MS);
+  const t2 = setTimeout(() => {
+    const p = pending.get(from);
+    if (!p) return;
+    sendText(from, `Just a reminder: your ${p.label} order is still waiting. Complete it here whenever you're ready:\n${p.link}\nReply STOP if you don't want reminders.`);
+    pending.delete(from);
+  }, NUDGE_2_MS);
+  nudgeTimers.set(from, [t1, t2]);
+}
+
+async function finishOrder(from, s) {
   const f = FORMATS[s.format], pk = PACKS[s.pack];
-  const delivery = /^500/.test(pin) ? DELIVERY_HYD : "Delivery time for your pincode: " + DELIVERY_OTHER.replace("Other cities: ", "");
-  const link = cartLink(s, from, address, pin);
-  console.log("ORDER", from, s.format, s.pack, s.name, pin, address);
+  const delivery = /^500/.test(s.pin) ? DELIVERY_HYD : "Delivery time for your pincode: " + DELIVERY_OTHER.replace("Other cities: ", "");
+  const link = cartLink(s, from);
+  logLead("link_sent", from, s);
+  pending.set(from, { link, label: `${f.name} ${pk.name}`, total: pk.price.toLocaleString("en-IN") });
+  scheduleNudges(from);
   await sendText(
     from,
-    `Order summary\n• ${f.name}, ${pk.name} (${pk.qty})\n• Total: ₹${pk.price.toLocaleString("en-IN")}\n` +
-      `• Deliver to: ${s.name}, pincode ${pin}\n\n` +
-      `Tap to review your address and pay by UPI, card or wallet:\n${link}\n\n` +
+    `Tap to review your address and pay by UPI, card or wallet:\n${link}\n\n` +
       `Prepaid only, no Cash on Delivery. Dispatch within 24 hours. ${delivery}`
   );
-  await sendText(from, "Once you've paid, you'll get an order confirmation. Type MENU anytime to see options again.");
+  await sendText(from, "Once you've paid, we'll confirm your order here. Type MENU anytime to see options again.");
   reset(from);
 }
 
@@ -178,6 +257,12 @@ async function finishOrder(from, s, address, pin) {
 async function handle(from, id, text) {
   const s = session(from);
   const t = (text || "").toLowerCase().trim();
+
+  // Opt out of reminders
+  if (!id && /^(stop|unsubscribe)$/.test(t) && s.step !== "ask_name" && s.step !== "ask_address") {
+    clearNudges(from); pending.delete(from);
+    return sendText(from, "Okay, no more reminders. Type MENU anytime if you need us.");
+  }
 
   // Typed answers while filling in the order form
   if ((s.step === "ask_name" || s.step === "ask_address") && !id) {
@@ -187,40 +272,93 @@ async function handle(from, id, text) {
       s.step = "ask_address";
       return sendText(from, `Thanks ${s.name.split(/\s+/)[0]}! Please send your full delivery address with the 6-digit pincode (house no, street, area, city).`);
     }
-    const pin = (text.match(/\b\d{6}\b/) || [])[0];
+    const pin = (text.match(/\b[1-9]\d{5}\b/) || [])[0];
     if (!pin) return sendText(from, "I couldn't find a 6-digit pincode. Please send the full address again, including the pincode.");
-    return finishOrder(from, s, text.trim(), pin);
+    s.address = text.trim().slice(0, 300);
+    s.pin = pin;
+    s.step = "confirm";
+    logLead("address_captured", from, s);
+    const f = FORMATS[s.format], pk = PACKS[s.pack];
+    return sendButtons(
+      from,
+      `Please confirm your order:\n• ${f.name}, ${pk.name} (${pk.qty})\n• Total: ₹${pk.price.toLocaleString("en-IN")}\n` +
+        `• Name: ${s.name}\n• Deliver to: ${s.address}`,
+      [{ id: "confirm_order", title: "Get payment link" }, { id: "restart", title: "Start over" }]
+    );
   }
 
   // Button and list taps
-  if (id === "shop") { s.step = "pick_format"; return sendFormats(from); }
+  if (id === "shop") { s.step = "who"; logLead("started", from, s); return sendWho(from); }
+  if (id && id.startsWith("who_")) {
+    s.audience = id.slice(4); s.step = "pick_format"; return sendFormats(from);
+  }
+  if (id === "fmt_help") { await sendText(from, TEXT.formatHelp); return sendFormats(from); }
   if (id && id.startsWith("fmt_") && FORMATS[id.slice(4)]) {
-    s.format = id.slice(4); s.step = "pick_pack"; return sendPacks(from, s.format);
+    s.format = id.slice(4); s.step = "safety"; return sendSafety(from);
+  }
+  if (id === "safe_ok" && s.format) { s.step = "pick_pack"; return sendPacks(from, s.format); }
+  if (id === "safe_yes" && s.format) {
+    await sendText(from, TEXT.ingredients);
+    return sendButtons(from, "Would you like to talk to our team first, or continue to order?", [
+      { id: "human", title: "Talk to us" },
+      { id: "safe_ok", title: "Continue to order" },
+    ]);
   }
   if (id && id.startsWith("pack_") && PACKS[id.slice(5)] && s.format) {
     s.pack = id.slice(5); s.step = "ask_name";
+    logLead("pack_selected", from, s);
     return sendText(from, `${FORMATS[s.format].name}, ${PACKS[s.pack].name} pack selected. Please send your full name for the order.`);
   }
+  if (id === "confirm_order" && s.step === "confirm") return finishOrder(from, s);
+  if (id === "restart") { reset(from); return sendWelcome(from); }
+  if (id === "resend_link") {
+    const p = pending.get(from);
+    if (p) return sendText(from, `Here is your payment link again:\n${p.link}`);
+    return sendWelcome(from);
+  }
   if (id === "ingredients") { await sendText(from, TEXT.ingredients); return sendNextSteps(from); }
-  if (id === "human") return talkToHuman(from);
+  if (id === "human") return talkToHuman(from, s);
 
   // Typed keywords
   const key = (KEYWORDS.find(([, re]) => re.test(t)) || [])[0];
-  if (key === "human") return talkToHuman(from);
-  if (key === "shop") { s.step = "pick_format"; return sendFormats(from); }
+  if (key === "human") return talkToHuman(from, s);
+  if (key === "shop") { s.step = "who"; logLead("started", from, s); return sendWho(from); }
   if (key === "welcome") return sendWelcome(from);
   if (key && TEXT[key]) { await sendText(from, TEXT[key]); return sendNextSteps(from); }
+
+  // Unknown text in the middle of the flow: repeat the current question
+  if (s.step === "who") return sendWho(from);
+  if (s.step === "pick_format") return sendFormats(from);
+  if (s.step === "safety") return sendSafety(from);
+  if (s.step === "pick_pack" && s.format) return sendPacks(from, s.format);
 
   return sendWelcome(from, TEXT.fallback);
 }
 
-async function talkToHuman(from) {
+async function talkToHuman(from, s = {}) {
   mutedUntil.set(from, Date.now() + HUMAN_MUTE_MS);
+  clearNudges(from);
+  logLead("human_requested", from, s);
   reset(from);
   return sendText(from, TEXT.human);
 }
 
-// ---------- webhook ----------
+// ---------- signature checks ----------
+function validMetaSignature(req) {
+  if (!APP_SECRET) return true; // not configured yet: accept (set APP_SECRET to turn checking on)
+  const header = req.get("x-hub-signature-256") || "";
+  const expected = "sha256=" + crypto.createHmac("sha256", APP_SECRET).update(req.rawBody || "").digest("hex");
+  const a = Buffer.from(header), b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+function validShopifySignature(req) {
+  const header = req.get("x-shopify-hmac-sha256") || "";
+  const expected = crypto.createHmac("sha256", SHOPIFY_WEBHOOK_SECRET).update(req.rawBody || "").digest("base64");
+  const a = Buffer.from(header), b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+// ---------- WhatsApp webhook ----------
 app.get("/webhook", (req, res) => {
   if (req.query["hub.mode"] === "subscribe" && req.query["hub.verify_token"] === VERIFY_TOKEN) {
     return res.status(200).send(req.query["hub.challenge"]);
@@ -229,6 +367,7 @@ app.get("/webhook", (req, res) => {
 });
 
 app.post("/webhook", (req, res) => {
+  if (!validMetaSignature(req)) return res.sendStatus(401);
   res.sendStatus(200); // reply to Meta immediately, then process
   try {
     const changes = (req.body.entry || []).flatMap((e) => e.changes || []);
@@ -253,6 +392,31 @@ app.post("/webhook", (req, res) => {
         if (mutedUntil.get(from) > Date.now()) continue; // a person is handling this chat
         handle(from, id, text).catch((e) => console.error(e));
       }
+    }
+  } catch (e) {
+    console.error(e);
+  }
+});
+
+// ---------- Shopify "Order payment" webhook -> WhatsApp confirmation ----------
+// Only customers who ordered through this bot get a message; website-only buyers are ignored.
+app.post("/shopify/order-paid", (req, res) => {
+  if (!SHOPIFY_WEBHOOK_SECRET || !validShopifySignature(req)) return res.sendStatus(401);
+  res.sendStatus(200);
+  try {
+    const o = req.body || {};
+    const key = last10(o.shipping_address?.phone || o.phone || o.customer?.phone);
+    if (!key) return;
+    for (const [from, p] of pending) {
+      if (last10(from) !== key) continue;
+      clearNudges(from);
+      pending.delete(from);
+      logLead("paid " + (o.name || ""), from);
+      sendText(
+        from,
+        `✅ Payment received! Your order ${o.name || ""} is confirmed.\n` +
+          `We'll dispatch within 24 hours and share tracking details here. Thank you for choosing TarOut 🌿`
+      );
     }
   } catch (e) {
     console.error(e);
