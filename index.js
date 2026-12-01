@@ -1,4 +1,4 @@
-// TarOut WhatsApp sales bot v3.2 (Meta WhatsApp Cloud API + Shopify checkout)
+// TarOut WhatsApp sales bot v3.2.2 (Meta WhatsApp Cloud API + Shopify checkout)
 // Flow: greeting -> who is it for -> format -> safety check -> pack -> product-page link (website checkout
 //       takes name, address and payment) -> reminders -> "payment received" message
 // Needs Node 18+. No new npm packages needed. Secrets come from environment variables only.
@@ -68,7 +68,6 @@ const TEXT = {
   welcome: "Hi! Welcome to TarOut 🌿\nAyurvedic herbal tea and syrup, made in India. How can we help you today?",
   ingredients:
     "Ingredients differ by product and format, so please check the composition and directions printed on your pack.\n" +
-    "Some tea formulations list green tea, which contains caffeine.\n" +
     "If you have a health condition, are pregnant or take medication, please consult a qualified healthcare professional before use.",
   formatHelp:
     "Here is how the three formats differ:\n" +
@@ -94,7 +93,7 @@ const KEYWORDS = [
   ["returns", /return|refund|replace|cancel|damage|wrong/],
   ["payment", /\bcod\b|cash|payment|pay\b|upi|card/],
   ["delivery", /deliver|shipping|ship|dispatch|track|courier|where is|status|kab aa|kab tak/],
-  ["ingredients", /ingredient|herb|caffeine|sugar|how to|how do|\buse\b|dose|directions|safe|pregnan/],
+  ["ingredients", /ingredient|herb|sugar|how to|how do|\buse\b|dose|directions|safe|pregnan/],
   ["shop", /price|cost|\brate\b|buy|order|syrup|\btea\b|powder|\bbags?\b|\bpacks?\b|offer|purchase|kitna|daam|kimat|chahiye|kharid/],
   ["welcome", /^(hi|hii|hello|hey|hlo|menu|start|namaste)\b/],
 ];
@@ -446,4 +445,18 @@ app.post("/shopify/order-paid", (req, res) => {
 });
 
 app.get("/", (_req, res) => res.send("TarOut WhatsApp sales bot is running"));
-app.listen(process.env.PORT || 3000, () => console.log("Bot listening"));
+app.get("/health", (_req, res) => res.status(200).send("ok")); // for UptimeRobot / keep-alive pings
+
+// Never let one bad message crash the bot
+process.on("unhandledRejection", (e) => console.error("Unhandled rejection:", e));
+process.on("uncaughtException", (e) => console.error("Uncaught exception:", e));
+
+app.listen(process.env.PORT || 3000, "0.0.0.0", () => console.log("Bot listening"));
+
+// Keep-alive for Render's free plan (it sleeps after ~15 min without traffic).
+// Render sets RENDER_EXTERNAL_URL automatically. For best results ALSO add an UptimeRobot monitor on /health.
+if (process.env.RENDER_EXTERNAL_URL) {
+  setInterval(() => {
+    fetch(process.env.RENDER_EXTERNAL_URL + "/health").catch(() => {});
+  }, 9 * 60 * 1000);
+}
