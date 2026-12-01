@@ -1,6 +1,6 @@
-// TarOut WhatsApp sales bot v3 (Meta WhatsApp Cloud API + Shopify checkout)
-// Flow: greeting -> who is it for -> format -> safety check -> pack -> name -> address + pincode
-//       -> confirm -> prefilled Shopify checkout link -> reminders -> "payment received" message
+// TarOut WhatsApp sales bot v3.2 (Meta WhatsApp Cloud API + Shopify checkout)
+// Flow: greeting -> who is it for -> format -> safety check -> pack -> product-page link (website checkout
+//       takes name, address and payment) -> reminders -> "payment received" message
 // Needs Node 18+. No new npm packages needed. Secrets come from environment variables only.
 
 const express = require("express");
@@ -35,6 +35,21 @@ const FORMATS = {
   bags:   { name: "Herbal Tea Bags",   note: "20 tea bags per pack" },
   powder: { name: "Herbal Tea Powder", note: "100 g pack" },
 };
+
+// Product pages on tarout.in. The website's own checkout (Shiprocket / Fastrr) takes the payment,
+// so the bot sends customers to the product page with the pack pre-selected.
+const PRODUCT_PATH = {
+  syrup:  "/products/tarout-lung-detox-syrup-for-cold-cough-relief",
+  bags:   "/products/tarout-lung-detox-tea-bags-for-cold-cough-relief",
+  powder: "/products/tarout-lung-detox-tea-powder-for-cold-cough-relief",
+};
+// false = send product-page link (works now). true = old prefilled Shopify checkout link
+// (only use this if a payment provider is connected in Shopify Settings > Payments).
+const USE_PREFILLED_CHECKOUT = false;
+// false = the bot does NOT ask for name/address; the customer gives them once on the payment page
+// (Shiprocket fills them in automatically for returning customers).
+// true  = the bot asks name + address + pincode in WhatsApp first (old behaviour).
+const ASK_DETAILS_ON_WHATSAPP = false;
 
 const PACKS = {
   kickstart: { name: "Kickstart", qty: "1 pack",  price: 399,  title: "Kickstart ₹399" },
@@ -199,6 +214,9 @@ const last10 = (p) => String(p || "").replace(/\D/g, "").slice(-10);
 function cartLink(s, from) {
   const vid = VARIANTS[s.format]?.[s.pack];
   if (!/^\d+$/.test(String(vid))) return `${SITE}/collections/all`; // IDs not filled in yet
+  if (!USE_PREFILLED_CHECKOUT) {
+    return `${SITE}${PRODUCT_PATH[s.format]}?variant=${vid}&utm_source=whatsapp&utm_medium=bot`;
+  }
   const parts = s.name.trim().split(/\s+/);
   const p = new URLSearchParams();
   p.set("checkout[shipping_address][first_name]", parts[0]);
@@ -239,14 +257,17 @@ function scheduleNudges(from) {
 
 async function finishOrder(from, s) {
   const f = FORMATS[s.format], pk = PACKS[s.pack];
-  const delivery = /^500/.test(s.pin) ? DELIVERY_HYD : "Delivery time for your pincode: " + DELIVERY_OTHER.replace("Other cities: ", "");
+  const delivery = !s.pin
+    ? DELIVERY_HYD + " " + DELIVERY_OTHER
+    : /^500/.test(s.pin) ? DELIVERY_HYD : "Delivery time for your pincode: " + DELIVERY_OTHER.replace("Other cities: ", "");
   const link = cartLink(s, from);
   logLead("link_sent", from, s);
   pending.set(from, { link, label: `${f.name} ${pk.name}`, total: pk.price.toLocaleString("en-IN") });
   scheduleNudges(from);
   await sendText(
     from,
-    `Tap to review your address and pay by UPI, card or wallet:\n${link}\n\n` +
+    `Your order: ${f.name}, ${pk.name} (${pk.qty}), ₹${pk.price.toLocaleString("en-IN")}, free delivery.\n\n` +
+      `Tap here, then tap "Buy it now" to enter your delivery details and pay by UPI, card or wallet:\n${link}\n\n` +
       `Prepaid only, no Cash on Delivery. Dispatch within 24 hours. ${delivery}`
   );
   await sendText(from, "Once you've paid, we'll confirm your order here. Type MENU anytime to see options again.");
@@ -307,6 +328,7 @@ async function handle(from, id, text) {
   if (id && id.startsWith("pack_") && PACKS[id.slice(5)] && s.format) {
     s.pack = id.slice(5); s.step = "ask_name";
     logLead("pack_selected", from, s);
+    if (!ASK_DETAILS_ON_WHATSAPP) return finishOrder(from, s);
     return sendText(from, `${FORMATS[s.format].name}, ${PACKS[s.pack].name} pack selected. Please send your full name for the order.`);
   }
   if (id === "confirm_order" && s.step === "confirm") return finishOrder(from, s);
