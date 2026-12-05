@@ -275,8 +275,9 @@ const sendList = (to, body, buttonLabel, rows) =>
     },
   });
 
-const sendWelcome = (to, intro = TEXT.welcome) =>
-  intro === TEXT.welcome
+const sendWelcome = (to, intro = TEXT.welcome) => {
+  if (intro === TEXT.welcome) logLead("welcome_shown", to);
+  return intro === TEXT.welcome
     ? sendButtons(to, intro, [
         { id: "shop", title: "Shop now" },
         { id: "benefits", title: "How it helps" },
@@ -287,6 +288,7 @@ const sendWelcome = (to, intro = TEXT.welcome) =>
         { id: "ingredients", title: "Ingredients" },
         { id: "human", title: "Talk to us" },
       ]);
+};
 
 const sendNextSteps = (to) =>
   sendButtons(to, "*Ready to order?* 🌿", [
@@ -427,6 +429,7 @@ function startShop(from, s) {
 
 async function chooseFormat(from, s, fmt) {
   s.format = fmt;
+  logLead("product_selected", from, s);
   if (EXTRA_IMAGES[fmt]) await send(from, { type: "image", image: { link: EXTRA_IMAGES[fmt] } });
   if (ASK_SAFETY) { s.step = "safety"; return sendSafety(from); }
   s.step = "pick_pack";
@@ -484,6 +487,10 @@ async function aiAnswer(from, question) {
 async function handle(from, id, text) {
   const s = session(from);
   const t = (text || "").toLowerCase().trim();
+
+  // Log every tap and typed message so the Google Sheet shows exactly where each customer stopped
+  if (id) logLead("tap", from, s, id);
+  else if (text) logLead("typed", from, s, text.slice(0, 200));
 
   // Opt out of reminders
   if (!id && /^(stop|unsubscribe)$/.test(t) && s.step !== "ask_name" && s.step !== "ask_address") {
