@@ -317,18 +317,13 @@ const sendIngredientsMenu = (to) =>
     { id: "ing_syrup", title: "Herbal Syrup" },
     { id: "human", title: "Talk to us" },
   ]);
-async function sendIngredients(to, which) {
-  await sendImage(to, photo(which === "tea" ? PHOTOS.ingTea : PHOTOS.syrup), which === "tea" ? TEXT.ingTea : TEXT.ingSyrup);
-  return sendNextSteps(to);
-}
-async function sendBenefits(to) {
-  await sendImage(to, photo(PHOTOS.bags), TEXT.benefits);
-  return sendNextSteps(to);
-}
-async function sendHowTo(to) {
-  await sendImage(to, photo(PHOTOS.brew), TEXT.howto);
-  return sendNextSteps(to);
-}
+// Info message = picture + text + "Shop now / Talk to us" buttons in ONE message, so the buttons can never arrive before the picture.
+const sendInfo = (to, file, text) =>
+  sendButtons(to, text + "\n\n*Ready to order?* 🌿",
+    [{ id: "shop", title: "Shop now" }, { id: "human", title: "Talk to us" }], photo(file));
+const sendIngredients = (to, which) => sendInfo(to, which === "tea" ? PHOTOS.ingTea : PHOTOS.syrup, which === "tea" ? TEXT.ingTea : TEXT.ingSyrup);
+const sendBenefits = (to) => sendInfo(to, PHOTOS.bags, TEXT.benefits);
+const sendHowTo = (to) => sendInfo(to, PHOTOS.brew, TEXT.howto);
 
 const sendSafety = (to) =>
   sendButtons(to, "One last check: are you pregnant, taking regular medication, or do you have a health condition?", [
