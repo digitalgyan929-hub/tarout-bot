@@ -1,14 +1,21 @@
-// TarOut WhatsApp sales bot v4.0.0 (Meta WhatsApp Cloud API + Shopify checkout)
-// Flow: greeting / ad question -> product photos + "Choose our products" -> pack (price) -> product-page link
+// TarOut WhatsApp sales bot v5.0.0 (Meta WhatsApp Cloud API + Shopify checkout)
+// Flow: welcome image + buttons / ad question -> side-by-side product image + 3 product buttons -> product card (photo + packs) -> product-page link
 //       (website checkout takes name, address and payment) -> reminders -> "payment received" message
 // Any typed question gets an answer (keywords, then optional AI). The bot never says "I didn't understand".
 // Needs Node 18+. No new npm packages needed. Secrets come from environment variables only.
 
 const express = require("express");
+const path = require("path");
 const crypto = require("crypto");
 const app = express();
 // keep the raw body so webhook signatures (Meta and Shopify) can be verified
 app.use(express.json({ verify: (req, _res, buf) => { req.rawBody = buf; } }));
+
+// Images live in the ./images folder next to index.js and are served at /img/<file>.
+// WhatsApp downloads them from this address. Render sets RENDER_EXTERNAL_URL itself; set PUBLIC_URL only if you use another host.
+const PUBLIC_URL = (process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || "").replace(/\/$/, "");
+app.use("/img", express.static(path.join(__dirname, "images"), { maxAge: "7d" }));
+const photo = (file) => (PUBLIC_URL && file ? `${PUBLIC_URL}/img/${file}` : "");
 
 // ----- required environment variables (set in Render > Environment) -----
 const VERIFY_TOKEN = process.env.VERIFY_TOKEN;       // any secret word you choose
@@ -33,24 +40,22 @@ const VARIANTS = {
   powder: { kickstart: "47011801366727", ritual: "47011801399495", lifestyle: "47011801432263" },
 };
 
+// Order matters: this is the order shown to customers (Tea Bags, Tea Powder, Syrup)
 const FORMATS = {
-  syrup:  { name: "Herbal Syrup",      note: "200 ml bottle" },
   bags:   { name: "Herbal Tea Bags",   note: "20 tea bags per pack" },
   powder: { name: "Herbal Tea Powder", note: "100 g pack" },
+  syrup:  { name: "Herbal Syrup",      note: "200 ml bottle" },
 };
+const FORMAT_TITLES = { bags: "Tea Bags", powder: "Tea Powder", syrup: "Syrup" }; // button labels (max 20 characters)
 
-// PRODUCT PHOTOS. On tarout.in right-click each product image > "Copy image address" and paste it here.
-// Must be a public https link to a .jpg or .png. Leave "" to skip the photo for that product.
-const IMAGES = {
-  syrup:  "https://tarout.in/cdn/shop/files/TarOut-Syrup.jpg?v=1787058864",
-  bags:   "https://tarout.in/cdn/shop/files/TOTB003.webp?v=1792076789&format=jpg&width=1200", // WhatsApp needs jpg/png, so the website's webp photo is converted to jpg here
-  powder: "https://tarout.in/cdn/shop/files/Tarout-Tea-Powder.jpg?v=1787058863",
-};
+// PHOTOS: file names inside the ./images folder (upload that folder to GitHub together with index.js).
+// welcome = side-by-side picture of the 3 products. ingTea = "Inside the Blend" picture. brew = how to brew the tea bags.
+const PHOTOS = { welcome: "welcome.jpg", bags: "bags.jpg", powder: "powder.jpg", syrup: "syrup.jpg", ingTea: "ingredients-tea.jpg", brew: "brew.jpg" };
 
 // INGREDIENTS exactly as listed on tarout.in, one herb per item, e.g. ["Tulsi", "Mulethi (Liquorice)", ...].
 // Leave [] and the bot sends the product-page link instead of a list (so it never shows a wrong ingredient).
 const TEA_BLEND = [
-  "Mulethi (Licorice) 30%", "Green Tea", "Elaichi (Cardamom)", "Sunthi (Dry Ginger) 7.5%",
+  "Mulethi (Licorice) 30%", "Green Tea 20%", "Elaichi (Cardamom)", "Sunthi (Dry Ginger) 7.5%",
   "Pippali (Long Pepper) 7.5%", "Lavang (Clove)", "Vasaka 2.5%", "and three further classical herbs",
 ];
 // OPTIONAL second photo per product (for example the "10 Classical Herbs" graphic for the tea bags).
@@ -91,7 +96,7 @@ const ASK_DETAILS_ON_WHATSAPP = false;
 
 const PACKS = {
   kickstart: { name: "Kickstart", qty: "1 pack",  price: 399,  title: "Kickstart ₹399" },
-  ritual:    { name: "Ritual",    qty: "3 packs", price: 1050, save: 147, title: "Ritual ₹1,050" },
+  ritual:    { name: "Ritual",    qty: "3 packs", price: 1050, save: 147, title: "Ritual ₹1,050 ⭐" },
   lifestyle: { name: "Lifestyle", qty: "5 packs", price: 1650, save: 345, title: "Lifestyle ₹1,650" },
 };
 
@@ -103,9 +108,16 @@ const NUDGE_1_MS = 2 * 60 * 60 * 1000;   // 2 hours after the link
 const NUDGE_2_MS = 20 * 60 * 60 * 1000;  // 20 hours after the link (must stay under 24h: WhatsApp's free-reply window)
 
 const packsLines = () =>
-  `• Kickstart: 1 pack, ₹${PACKS.kickstart.price}\n` +
-  `• Ritual: 3 packs, ₹${PACKS.ritual.price.toLocaleString("en-IN")} (save ₹${PACKS.ritual.save}), most popular ⭐\n` +
-  `• Lifestyle: 5 packs, ₹${PACKS.lifestyle.price.toLocaleString("en-IN")} (save ₹${PACKS.lifestyle.save})`;
+  `• *Kickstart*: 1 pack, *₹${PACKS.kickstart.price}*\n` +
+  `• *Ritual* ⭐: 3 packs, *₹${PACKS.ritual.price.toLocaleString("en-IN")}* (save ₹${PACKS.ritual.save})\n` +
+  `• *Lifestyle*: 5 packs, *₹${PACKS.lifestyle.price.toLocaleString("en-IN")}* (save ₹${PACKS.lifestyle.save})`;
+
+// Short product-card text shown above the pack buttons
+const CARD = {
+  bags:   "*Herbal Tea Bags* 🍵\n*20 tea bags* · ready in 2-3 minutes\n✅ *No caffeine*\n✅ *Mulethi, Green Tea, Sunthi, Pippali* & more",
+  powder: "*Herbal Tea Powder* 🍃\n*100 g loose blend*\n✅ *No caffeine · No sugar · GMO free*\n✅ *10 Ayurvedic herbs* in one blend",
+  syrup:  "*Herbal Syrup* 🧴\n*200 ml · Sugar free*\n✅ *Vasaka, Mulethi, Tulsi, Haldi* & more\n✅ Ready to take, no preparation",
+};
 
 const DOCTOR_NOTE = "If you are pregnant, take regular medication or have a health condition, please consult a qualified healthcare professional before use.";
 
@@ -118,18 +130,43 @@ function ingredientsText() {
 }
 
 const TEXT = {
-  welcome: "Hi! Welcome to TarOut 🌿\nAyurvedic herbal tea and syrup, made in India. How can we help you today?",
+  welcome:
+    "🌿 *Welcome to TarOut* 🌿\n\n" +
+    "Ayurvedic herbal *lung detox*, made for *smokers, ex-smokers & city commuters*.\n\n" +
+    "✅ *No caffeine*\n✅ *Made in India*\n✅ *Free delivery*\n✅ *From ₹399*\n\n" +
+    "_Breathe better, every day._ Tap below 👇",
+  chooseIntro:
+    "*Choose your TarOut* 👇\n\n" +
+    "1️⃣ *Herbal Tea Bags*: 20 bags\n2️⃣ *Herbal Tea Powder*: 100 g\n3️⃣ *Herbal Syrup*: 200 ml, sugar free\n\n" +
+    "💰 *From ₹399* · 🚚 *Free delivery*",
+  ingTea:
+    "🌿 *Inside TarOut Detox Tea*\n\n" +
+    "*Mulethi 30%* · *Green Tea 20%*\n*Sunthi 7.5%* · *Pippali 7.5%*\nElaichi · Laung · *Vasaka 2.5%*\n" +
+    "*10 Ayurvedic herbs* in total\n\n✅ *No caffeine*\nFull list: " + SITE + PRODUCT_PATH.bags,
+  ingSyrup:
+    "🌿 *Inside TarOut Lung Detox Syrup*\n_Per 10 ml serving_\n\n" +
+    "*Vasaka 400mg*\n*Mulethi 200mg* · *Kantkari 200mg* · *Bharangi 200mg*\n" +
+    "Tulsi · Haldi · Banafsha · Gojihva · Somalata · Sunth · Marich · Pippali (30-100mg each)\n\n" +
+    "✅ *Sugar free* · *12 herbs*\nFull list: " + SITE + PRODUCT_PATH.syrup,
+  benefits:
+    "🌬️ *How TarOut supports your lungs*\n\n" +
+    "🚬 *Smokers & ex-smokers*\nHerbs traditionally used to *soothe the throat* and *support the lungs* as part of a daily routine.\n\n" +
+    "🏙️ *City commuters*\nA warm *daily herbal ritual* for people who spend hours in traffic, dust and city air.\n\n" +
+    "✅ *No caffeine*  ✅ *Ayurvedic herbs*\n_Results vary from person to person. Not a substitute for medical advice._",
   get ingredients() { return ingredientsText(); },
   get prices() { return "Our packs (same price for the syrup, tea bags and tea powder):\n" + packsLines() + "\nFree delivery."; },
   formatHelp:
-    "Here is how our three products differ:\n" +
-    "• Herbal Syrup (200 ml): ready to take, no preparation\n" +
-    "• Herbal Tea Bags (20 per pack): brew like regular tea\n" +
-    "• Herbal Tea Powder (100 g): loose powder you prepare yourself\n" +
-    "Directions for each are printed on the pack. Pick whichever fits your routine.",
+    "*How our three products differ*\n" +
+    "🍵 *Herbal Tea Bags* (20 per pack): easiest, brew like regular tea\n" +
+    "🍃 *Herbal Tea Powder* (100 g): loose blend you prepare yourself\n" +
+    "🧴 *Herbal Syrup* (200 ml): ready to take, no preparation\n" +
+    "Pick whichever fits your routine.",
   howto:
-    "Directions for use are printed on every pack. The syrup is ready to take, the tea bags brew like regular tea, and the powder you prepare yourself.\n" +
-    "For personal guidance, tap Talk to us.",
+    "☕ *How to use TarOut*\n\n" +
+    "🍵 *Tea Bags*: 1 bag + 100-120 ml hot water, steep 2-3 minutes, sip warm\n" +
+    "🍃 *Tea Powder*: 1 teaspoon (2-3 g) in 150 ml water, boil 2 minutes, filter\n" +
+    "🧴 *Syrup*: 10 ml twice a day after meals\n\n" +
+    "_Use regularly for 3-6 months for better results. Do not exceed the stated dose._\n" + DOCTOR_NOTE,
   safety:
     "TarOut is an Ayurvedic herbal product. Results vary from person to person and it is not a substitute for medical advice or treatment.\n" + DOCTOR_NOTE,
   delivery:
@@ -141,7 +178,7 @@ const TEXT = {
     "Please read our return and refund policy here:\n" + SITE + "/policies/refund-policy\nFor help with a specific order, type TALK and our team will assist.",
   contact:
     "You can order right here in chat or on our website: " + SITE + "\nFor anything else, tap Talk to us and our team will reply.",
-  thanks: "You're welcome 🌿 Type MENU anytime to see options.",
+  thanks: "You're welcome 🌿 Type *MENU* anytime to see options.",
   human:
     "Sure, our team will reply here as soon as possible.",
   fallback: "Thanks for your message 🌿 Here is how we can help:",
@@ -155,7 +192,9 @@ const KEYWORDS = [
   ["delivery", /deliver|shipping|ship|dispatch|track|courier|where is|status|kab aa|kab tak/],
   ["prices", /price|cost|\brate\b|offer|discount|kitna|daam|kimat|how much/],
   ["safety", /pregnan|safe|side effect|medication|medicine|diabet|\bbp\b|child|kids|\bcure|treat|result|\bwork/],
+  ["benefits", /benefit|smok|cigar|pollut|commut|how (does|do|can) (it|this|tarout) help/],
   ["howto", /how to|how do|how can|\buse\b|dose|directions|kaise|take it/],
+  ["choose", /help me choose|which (one|product)|differen|recommend|suggest/],
   ["ingredients", /ingredient|\bherbs\b|sugar|compos|contain|made of|made from|what is in|mulethi|tulsi|tulasi/],
   ["products", /product|available|catalog|range|collection|what do you (sell|have)|interested|more details|share details|\binfo/],
   ["shop", /buy|order|syrup|\btea\b|powder|\bbags?\b|\bpacks?\b|purchase|chahiye|kharid/],
@@ -196,22 +235,35 @@ async function send(to, payload) {
       headers: { Authorization: `Bearer ${WA_TOKEN}`, "Content-Type": "application/json" },
       body: JSON.stringify({ messaging_product: "whatsapp", to, ...payload }),
     });
-    if (!res.ok) console.error("Send failed:", res.status, await res.text());
+    if (!res.ok) { console.error("Send failed:", res.status, await res.text()); return false; }
+    return true;
   } catch (e) {
     console.error("Send error:", e.message);
+    return false;
   }
 }
 const sendText = (to, body) => send(to, { type: "text", text: { body, preview_url: true } });
 
-const sendButtons = (to, body, buttons) =>
-  send(to, {
-    type: "interactive",
-    interactive: {
-      type: "button",
-      body: { text: body },
-      action: { buttons: buttons.map((b) => ({ type: "reply", reply: { id: b.id, title: b.title } })) },
-    },
-  });
+// Buttons message. With an image link the picture shows on top of the same message (one message = no ordering problems).
+// If the picture cannot be delivered the message is sent again without it.
+async function sendButtons(to, body, buttons, image = "") {
+  const interactive = {
+    type: "button",
+    body: { text: body },
+    action: { buttons: buttons.map((b) => ({ type: "reply", reply: { id: b.id, title: b.title } })) },
+  };
+  if (image) {
+    const ok = await send(to, { type: "interactive", interactive: { ...interactive, header: { type: "image", image: { link: image } } } });
+    if (ok) return true;
+  }
+  return send(to, { type: "interactive", interactive });
+}
+
+// Picture with a caption (bold works in captions). Falls back to plain text if there is no picture.
+async function sendImage(to, link, caption) {
+  if (link && (await send(to, { type: "image", image: { link, caption } }))) return true;
+  return sendText(to, caption);
+}
 
 const sendList = (to, body, buttonLabel, rows) =>
   send(to, {
@@ -224,14 +276,20 @@ const sendList = (to, body, buttonLabel, rows) =>
   });
 
 const sendWelcome = (to, intro = TEXT.welcome) =>
-  sendButtons(to, intro, [
-    { id: "shop", title: "Shop now" },
-    { id: "ingredients", title: "Ingredients" },
-    { id: "human", title: "Talk to us" },
-  ]);
+  intro === TEXT.welcome
+    ? sendButtons(to, intro, [
+        { id: "shop", title: "Shop now" },
+        { id: "benefits", title: "How it helps" },
+        { id: "ingredients", title: "Ingredients" },
+      ], photo(PHOTOS.welcome))
+    : sendButtons(to, intro, [
+        { id: "shop", title: "Shop now" },
+        { id: "ingredients", title: "Ingredients" },
+        { id: "human", title: "Talk to us" },
+      ]);
 
 const sendNextSteps = (to) =>
-  sendButtons(to, "Would you like to order?", [
+  sendButtons(to, "*Ready to order?* 🌿", [
     { id: "shop", title: "Shop now" },
     { id: "human", title: "Talk to us" },
   ]);
@@ -243,20 +301,33 @@ const sendWho = (to) =>
     { id: "who_family", title: "For my family" },
   ]);
 
-const sendFormats = (to) =>
-  sendList(to, "Which TarOut product would you like?", "Choose our products", [
-    ...Object.entries(FORMATS).map(([key, f]) => ({ id: "fmt_" + key, title: f.name, description: f.note })),
-    { id: "fmt_help", title: "Help me choose", description: "See how the products differ" },
-  ]);
+// The three products as buttons (Tea Bags, Tea Powder, Syrup). withImage adds the side-by-side picture on top.
+const sendFormats = (to, withImage = false) =>
+  sendButtons(
+    to,
+    TEXT.chooseIntro,
+    Object.keys(FORMATS).map((k) => ({ id: "fmt_" + k, title: FORMAT_TITLES[k] })),
+    withImage ? photo(PHOTOS.welcome) : ""
+  );
+const sendProducts = (to, withImage = false) => sendFormats(to, withImage);
 
-// Product photos (if IMAGES are filled in) followed by the "Choose our products" list
-async function sendProducts(to) {
-  for (const [key, f] of Object.entries(FORMATS)) {
-    if (IMAGES[key]) {
-      await send(to, { type: "image", image: { link: IMAGES[key], caption: `${f.name}\n${f.note}\nStarting at ₹${PACKS.kickstart.price}` } });
-    }
-  }
-  return sendFormats(to);
+const sendIngredientsMenu = (to) =>
+  sendButtons(to, "*Which ingredients would you like to see?* 🌿", [
+    { id: "ing_tea", title: "Detox Tea" },
+    { id: "ing_syrup", title: "Herbal Syrup" },
+    { id: "human", title: "Talk to us" },
+  ]);
+async function sendIngredients(to, which) {
+  await sendImage(to, photo(which === "tea" ? PHOTOS.ingTea : PHOTOS.syrup), which === "tea" ? TEXT.ingTea : TEXT.ingSyrup);
+  return sendNextSteps(to);
+}
+async function sendBenefits(to) {
+  await sendImage(to, photo(PHOTOS.bags), TEXT.benefits);
+  return sendNextSteps(to);
+}
+async function sendHowTo(to) {
+  await sendImage(to, photo(PHOTOS.brew), TEXT.howto);
+  return sendNextSteps(to);
 }
 
 const sendSafety = (to) =>
@@ -265,15 +336,14 @@ const sendSafety = (to) =>
     { id: "safe_yes", title: "Yes, one applies" },
   ]);
 
+// Product card: product photo on top, short bold points, then the three pack buttons
 const sendPacks = (to, format) =>
   sendButtons(
     to,
-    `${FORMATS[format].name}: choose a pack\n` +
-      `• Kickstart: 1 pack, ₹399\n` +
-      `• Ritual: 3 packs, ₹1,050 (save ₹${PACKS.ritual.save}), most popular ⭐\n` +
-      `• Lifestyle: 5 packs, ₹1,650 (save ₹${PACKS.lifestyle.save})\n\n` +
-      `ℹ️ ${DOCTOR_NOTE}`,
-    Object.entries(PACKS).map(([key, p]) => ({ id: "pack_" + key, title: p.title }))
+    `${CARD[format]}\n\n*Choose your pack* 💰\n` + packsLines() +
+      `\n\n_Use for 3-6 months for better results._\nℹ️ ${DOCTOR_NOTE}`,
+    Object.entries(PACKS).map(([key, p]) => ({ id: "pack_" + key, title: p.title })),
+    photo(PHOTOS[format])
   );
 
 // ---------- helpers ----------
@@ -475,13 +545,23 @@ async function handle(from, id, text) {
     if (p) return sendText(from, `Here is your payment link again:\n${p.link}`);
     return sendWelcome(from);
   }
-  if (id === "ingredients") { await sendText(from, TEXT.ingredients); return sendNextSteps(from); }
+  if (id === "ingredients") return sendIngredientsMenu(from);
+  if (id === "ing_tea") return sendIngredients(from, "tea");
+  if (id === "ing_syrup") return sendIngredients(from, "syrup");
+  if (id === "benefits") return sendBenefits(from);
   if (id === "human") return talkToHuman(from, s);
 
   // Typed keywords
   const key = (KEYWORDS.find(([, re]) => re.test(t)) || [])[0];
   if (key === "human") return talkToHuman(from, s);
-  if (key === "products") { logLead("started", from, s); s.step = "pick_format"; return sendProducts(from); }
+  if (key === "products") { logLead("started", from, s); s.step = "pick_format"; return sendProducts(from, true); }
+  if (key === "choose") { await sendText(from, TEXT.formatHelp); return sendFormats(from); }
+  if (key === "benefits") return sendBenefits(from);
+  if (key === "howto") return sendHowTo(from);
+  if (key === "ingredients") {
+    const f = typedFormat(t);
+    return f ? sendIngredients(from, f === "syrup" ? "syrup" : "tea") : sendIngredientsMenu(from);
+  }
   if (key === "shop") { const fmt = typedFormat(t); return fmt ? chooseFormat(from, s, fmt) : startShop(from, s); }
   if (key === "welcome") return sendWelcome(from);
   if (key && TEXT[key]) { await sendText(from, TEXT[key]); return sendNextSteps(from); }
