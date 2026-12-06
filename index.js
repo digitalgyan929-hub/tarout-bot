@@ -1,4 +1,4 @@
-// TarOut WhatsApp sales bot v5.0.0 (Meta WhatsApp Cloud API + Shopify checkout)
+// TarOut WhatsApp sales bot v6.0.0 (Meta WhatsApp Cloud API + Shopify checkout)
 // Flow: welcome image + buttons / ad question -> side-by-side product image + 3 product buttons -> product card (photo + packs) -> product-page link
 //       (website checkout takes name, address and payment) -> reminders -> "payment received" message
 // Any typed question gets an answer (keywords, then optional AI). The bot never says "I didn't understand".
@@ -46,11 +46,10 @@ const FORMATS = {
   powder: { name: "Herbal Tea Powder", note: "100 g pack" },
   syrup:  { name: "Herbal Syrup",      note: "200 ml bottle" },
 };
-const FORMAT_TITLES = { bags: "Tea Bags", powder: "Tea Powder", syrup: "Syrup" }; // button labels (max 20 characters)
 
 // PHOTOS: file names inside the ./images folder (upload that folder to GitHub together with index.js).
 // welcome = side-by-side picture of the 3 products. ingTea = "Inside the Blend" picture. brew = how to brew the tea bags.
-const PHOTOS = { welcome: "welcome.jpg", bags: "bags.jpg", powder: "powder.jpg", syrup: "syrup.jpg", ingTea: "ingredients-tea.jpg", brew: "brew.jpg" };
+const PHOTOS = { welcome: "welcome-offer.jpg", bags: "bags.jpg", powder: "powder.jpg", syrup: "syrup.jpg", ingTea: "ingredients-tea.jpg", brew: "brew.jpg" };
 
 // INGREDIENTS exactly as listed on tarout.in, one herb per item, e.g. ["Tulsi", "Mulethi (Liquorice)", ...].
 // Leave [] and the bot sends the product-page link instead of a list (so it never shows a wrong ingredient).
@@ -94,113 +93,276 @@ const USE_PREFILLED_CHECKOUT = false;
 // true  = the bot asks name + address + pincode in WhatsApp first (old behaviour).
 const ASK_DETAILS_ON_WHATSAPP = false;
 
-const PACKS = {
-  kickstart: { name: "Kickstart", qty: "1 pack",  price: 399,  title: "Kickstart ₹399" },
-  ritual:    { name: "Ritual",    qty: "3 packs", price: 1050, save: 147, title: "Ritual ₹1,050 ⭐" },
-  lifestyle: { name: "Lifestyle", qty: "5 packs", price: 1650, save: 345, title: "Lifestyle ₹1,650" },
+// ============ PRICES: LIMITED OFFER ============
+// Change the numbers here AND on Shopify on the same day. The struck-out "was" prices are 1, 3 and 5 packs at the MRP of Rs 399.
+const MRP = { kickstart: 399, ritual: 1197, lifestyle: 1995 };
+const PRICE = {
+  bags:   { kickstart: 379, ritual: 1079, lifestyle: 1699 },
+  powder: { kickstart: 359, ritual: 1019, lifestyle: 1599 },
+  syrup:  { kickstart: 359, ritual: 1019, lifestyle: 1599 },
 };
+const PACKS = { kickstart: { name: "Kickstart" }, ritual: { name: "Ritual" }, lifestyle: { name: "Lifestyle" } };
+const inr = (n) => "₹" + Number(n).toLocaleString("en-IN");
+const priceOf = (f, p) => PRICE[f][p];
+const deal = (f, p) => `~${inr(MRP[p])}~ *${inr(PRICE[f][p])}*`;           // WhatsApp strike-through + bold
+const packTitle = (f, p) => `${PACKS[p].name} ${inr(PRICE[f][p])}` + (p === "ritual" ? " ⭐" : ""); // button label (max 20 characters)
 
-const DELIVERY_HYD = "Hyderabad: 1-3 working days.";
-const DELIVERY_OTHER = "Other cities: our team will confirm the timeline.";
+const EMO = { bags: "🍵", powder: "🍃", syrup: "🧴" };
+const FORMAT_KEYS = ["bags", "powder", "syrup"];
+const offerLines = (L) => FORMAT_KEYS.map((f) => `${EMO[f]} ${L.short[f]} ${deal(f, "kickstart")}`).join("\n");
+const productLines = (L) => FORMAT_KEYS.map((f, i) => `${["1️⃣", "2️⃣", "3️⃣"][i]} *${L.name[f]}*: ${L.size[f]} ${deal(f, "kickstart")}`).join("\n");
+const packLines = (L, f) => ["kickstart", "ritual", "lifestyle"].map((p) =>
+  `• *${PACKS[p].name}*${p === "ritual" ? " ⭐" : ""}: ${L.qty[p]}, ${deal(f, p)}` + (p === "kickstart" ? "" : " " + L.save(MRP[p] - PRICE[f][p]))
+).join("\n");
+const pricesText = (L) => L.pricesHead + "\n\n" + FORMAT_KEYS.map((f) => `${EMO[f]} *${L.short[f]}*\n` + packLines(L, f)).join("\n\n");
 
 // Reminder timing (only sent if the customer got a payment link but has not paid)
 const NUDGE_1_MS = 2 * 60 * 60 * 1000;   // 2 hours after the link
 const NUDGE_2_MS = 20 * 60 * 60 * 1000;  // 20 hours after the link (must stay under 24h: WhatsApp's free-reply window)
 
-const packsLines = () =>
-  `• *Kickstart*: 1 pack, *₹${PACKS.kickstart.price}*\n` +
-  `• *Ritual* ⭐: 3 packs, *₹${PACKS.ritual.price.toLocaleString("en-IN")}* (save ₹${PACKS.ritual.save})\n` +
-  `• *Lifestyle*: 5 packs, *₹${PACKS.lifestyle.price.toLocaleString("en-IN")}* (save ₹${PACKS.lifestyle.save})`;
+// ============ ALL CUSTOMER TEXT: English (en), Hindi (hi), Telugu (te) ============
+// Button labels must stay within 20 characters. Hindi and Telugu texts should be read once by a native speaker before running ads.
+const TX = {};
 
-// Short product-card text shown above the pack buttons
-const CARD = {
-  bags:   "*Herbal Tea Bags* 🍵\n*20 tea bags* · ready in 2-3 minutes\n✅ *No caffeine*\n✅ *Mulethi, Green Tea, Sunthi, Pippali* & more",
-  powder: "*Herbal Tea Powder* 🍃\n*100 g loose blend*\n✅ *No caffeine · No sugar · GMO free*\n✅ *10 Ayurvedic herbs* in one blend",
-  syrup:  "*Herbal Syrup* 🧴\n*200 ml · Sugar free*\n✅ *Vasaka, Mulethi, Tulsi, Haldi* & more\n✅ Ready to take, no preparation",
-};
+TX.en = (() => {
+  const L = {
+    short: { bags: "Tea Bags", powder: "Tea Powder", syrup: "Syrup" },
+    name: { bags: "Herbal Tea Bags", powder: "Herbal Tea Powder", syrup: "Herbal Syrup" },
+    size: { bags: "20 bags", powder: "100 g", syrup: "200 ml, sugar free" },
+    qty: { kickstart: "1 pack", ritual: "3 packs", lifestyle: "5 packs" },
+    save: (n) => `(save ${inr(n)})`,
+    btn: { shop: "Shop now", benefits: "Benefits", ingredients: "Ingredients", talk: "Talk to us", detoxTea: "Detox Tea", herbalSyrup: "Herbal Syrup", resend: "Send link again" },
+    pricesHead: "🔥 *Limited offer prices* (free delivery)",
+    doctor: "If you are pregnant, take regular medication or have a health condition, please consult a qualified healthcare professional before use.",
+    dHyd: "Hyderabad: 1-3 working days.", dOther: "Other cities: our team will confirm the timeline.",
+  };
+  return { ...L,
+    welcome:
+      "🌿 *Welcome to TarOut* 🌿\n\n" +
+      "Ayurvedic herbal *lung detox*, made for *smokers, ex-smokers & city commuters*.\n\n" +
+      "✅ *No caffeine*\n✅ *Made in India*\n✅ *Free delivery*\n\n" +
+      "🔥 *Limited offer*\n" + offerLines(L) + "\n☕ Tea ready in *2-3 minutes*\n\n" +
+      "_Breathe better, every day._ Tap below 👇\n🌐 हिंदी: *Hindi* · తెలుగు: *Telugu*",
+    chooseIntro: "*Choose your TarOut* 👇\n\n" + productLines(L) + "\n\n🔥 *Limited offer* · 🚚 *Free delivery*",
+    card: {
+      bags: `*Herbal Tea Bags* 🍵\n*20 tea bags* · ready in *2-3 minutes*\n✅ *No caffeine*\n✅ *Mulethi, Green Tea, Sunthi, Pippali* & more`,
+      powder: `*Herbal Tea Powder* 🍃\n*100 g loose blend*\n✅ *No caffeine · No sugar · GMO free*\n✅ *10 Ayurvedic herbs* in one blend`,
+      syrup: `*Herbal Syrup* 🧴\n*200 ml · Sugar free*\n✅ *Vasaka, Mulethi, Tulsi, Haldi* & more\n✅ Ready to take, no preparation`,
+    },
+    choosePack: "*Choose your pack* 💰  🔥 *Limited offer*",
+    packNote: "_Use for 3-6 months for better results._",
+    ingTea:
+      "🌿 *Inside TarOut Detox Tea*\n\n*Mulethi 30%* · *Green Tea 20%*\n*Sunthi 7.5%* · *Pippali 7.5%*\nElaichi · Laung · *Vasaka 2.5%*\n" +
+      "*10 Ayurvedic herbs* in total\n\n✅ *No caffeine*\nFull list: " + SITE + PRODUCT_PATH.bags,
+    ingSyrup:
+      "🌿 *Inside TarOut Lung Detox Syrup*\n_Per 10 ml serving_\n\n*Vasaka 400mg*\n*Mulethi 200mg* · *Kantkari 200mg* · *Bharangi 200mg*\n" +
+      "Tulsi · Haldi · Banafsha · Gojihva · Somalata · Sunth · Marich · Pippali (30-100mg each)\n\n✅ *Sugar free* · *12 herbs*\nFull list: " + SITE + PRODUCT_PATH.syrup,
+    benefits:
+      "🌬️ *How TarOut supports your lungs*\n\n" +
+      "🚬 *Smokers & ex-smokers*\nHerbs traditionally used to *soothe the throat* and *support the lungs* as part of a daily routine.\n\n" +
+      "🏙️ *City commuters*\nA warm *daily herbal ritual* for people who spend hours in traffic, dust and city air.\n\n" +
+      "✅ *No caffeine*  ✅ *Ayurvedic herbs*\n_Results vary from person to person. Not a substitute for medical advice._",
+    howto:
+      "☕ *How to use TarOut*\n\n" +
+      "🍵 *Tea Bags*: 1 bag + 100-120 ml hot water, steep 2-3 minutes, sip warm\n" +
+      "🍃 *Tea Powder*: 1 teaspoon (2-3 g) in 150 ml water, boil 2 minutes, filter\n" +
+      "🧴 *Syrup*: 10 ml twice a day after meals\n\n" +
+      "_Use regularly for 3-6 months for better results. Do not exceed the stated dose._\n" + L.doctor,
+    formatHelp:
+      "*How our three products differ*\n🍵 *Herbal Tea Bags* (20 per pack): easiest, brew like regular tea\n" +
+      "🍃 *Herbal Tea Powder* (100 g): loose blend you prepare yourself\n🧴 *Herbal Syrup* (200 ml): ready to take, no preparation\nPick whichever fits your routine.",
+    prices: pricesText(L),
+    safety: "TarOut is an Ayurvedic herbal product. Results vary from person to person and it is not a substitute for medical advice or treatment.\n" + L.doctor,
+    delivery: "Orders are processed within 24 hours.\n" + L.dHyd + "\n" + L.dOther + "\nFor order status, please send your order number and our team will check it for you.",
+    payment: "Checkout is prepaid: UPI, all major cards and wallets.\nCash on Delivery is not available at the moment.",
+    returns: "Please read our return and refund policy here:\n" + SITE + "/policies/refund-policy\nFor help with a specific order, type TALK and our team will assist.",
+    contact: "You can order right here in chat or on our website: " + SITE + "\nFor anything else, tap Talk to us and our team will reply.",
+    thanks: "You're welcome 🌿 Type *MENU* anytime to see options.",
+    human: "Sure, our team will reply here as soon as possible.",
+    fallback: "Thanks for your message 🌿 Here is how we can help:",
+    ready: "*Ready to order?* 🌿",
+    whichIng: "*Which ingredients would you like to see?* 🌿",
+    order: (f, p, link, delivery) =>
+      `Your order: ${L.name[f]}, ${PACKS[p].name} (${L.qty[p]}), ${inr(priceOf(f, p))}, free delivery.\n\n` +
+      `Tap here, then tap "Buy it now" to enter your delivery details and pay by UPI, card or wallet:\n${link}\n\n` +
+      `Prepaid only, no Cash on Delivery. Dispatch within 24 hours. ${delivery}`,
+    orderSecond: "Once you've paid, we'll confirm your order here. Type MENU anytime to see options again.",
+    nudge1: (label, total) => `Your ${label} order (${total}) is ready and waiting 🌿\nNeed any help completing it?`,
+    nudge2: (label, link) => `Just a reminder: your ${label} order is still waiting. Complete it here whenever you're ready:\n${link}\nReply STOP if you don't want reminders.`,
+    stop: "Okay, no more reminders. Type MENU anytime if you need us.",
+    resendLink: (link) => `Here is your payment link again:\n${link}`,
+    paid: (name) => `✅ Payment received! Your order ${name} is confirmed.\nWe'll dispatch within 24 hours and share tracking details here. Thank you for choosing TarOut 🌿`,
+  };
+})();
 
-const DOCTOR_NOTE = "If you are pregnant, take regular medication or have a health condition, please consult a qualified healthcare professional before use.";
+TX.hi = (() => {
+  const L = {
+    short: { bags: "टी बैग्स", powder: "टी पाउडर", syrup: "सिरप" },
+    name: { bags: "हर्बल टी बैग्स", powder: "हर्बल टी पाउडर", syrup: "हर्बल सिरप" },
+    size: { bags: "20 बैग", powder: "100 ग्राम", syrup: "200 ml, शुगर-फ्री" },
+    qty: { kickstart: "1 पैक", ritual: "3 पैक", lifestyle: "5 पैक" },
+    save: (n) => `(${inr(n)} की बचत)`,
+    btn: { shop: "अभी खरीदें", benefits: "फ़ायदे", ingredients: "सामग्री", talk: "हमसे बात करें", detoxTea: "डिटॉक्स टी", herbalSyrup: "हर्बल सिरप", resend: "लिंक फिर भेजें" },
+    pricesHead: "🔥 *सीमित समय के ऑफर की कीमतें* (फ्री डिलीवरी)",
+    doctor: "अगर आप गर्भवती हैं, नियमित दवा लेते हैं या कोई स्वास्थ्य समस्या है, तो इस्तेमाल से पहले योग्य डॉक्टर से सलाह लें।",
+    dHyd: "हैदराबाद: 1-3 कार्यदिवस।", dOther: "अन्य शहर: हमारी टीम समय बताएगी।",
+  };
+  return { ...L,
+    welcome:
+      "🌿 *TarOut में आपका स्वागत है* 🌿\n\n" +
+      "आयुर्वेदिक हर्बल *लंग डिटॉक्स*, खास तौर पर *धूम्रपान करने वालों, धूम्रपान छोड़ चुके लोगों और शहर में रोज़ सफ़र करने वालों* के लिए।\n\n" +
+      "✅ *कैफीन नहीं*\n✅ *भारत में निर्मित*\n✅ *फ्री डिलीवरी*\n\n" +
+      "🔥 *सीमित समय का ऑफर*\n" + offerLines(L) + "\n☕ चाय सिर्फ़ *2-3 मिनट* में तैयार\n\n" +
+      "_हर दिन बेहतर सांस लें।_ नीचे टैप करें 👇\n🌐 English: *English* · తెలుగు: *Telugu*",
+    chooseIntro: "*अपना TarOut चुनें* 👇\n\n" + productLines(L) + "\n\n🔥 *सीमित समय का ऑफर* · 🚚 *फ्री डिलीवरी*",
+    card: {
+      bags: `*हर्बल टी बैग्स* 🍵\n*20 टी बैग* · *2-3 मिनट* में तैयार\n✅ *कैफीन नहीं*\n✅ *मुलेठी, ग्रीन टी, सोंठ, पिप्पली* और भी`,
+      powder: `*हर्बल टी पाउडर* 🍃\n*100 ग्राम लूज़ ब्लेंड*\n✅ *कैफीन नहीं · शुगर नहीं · GMO-फ्री*\n✅ एक ब्लेंड में *10 आयुर्वेदिक जड़ी-बूटियाँ*`,
+      syrup: `*हर्बल सिरप* 🧴\n*200 ml · शुगर-फ्री*\n✅ *वासा, मुलेठी, तुलसी, हल्दी* और भी\n✅ सीधे लेने के लिए तैयार`,
+    },
+    choosePack: "*अपना पैक चुनें* 💰  🔥 *सीमित समय का ऑफर*",
+    packNote: "_बेहतर नतीजों के लिए 3-6 महीने इस्तेमाल करें।_",
+    ingTea:
+      "🌿 *TarOut डिटॉक्स टी के अंदर क्या है*\n\n*मुलेठी 30%* · *ग्रीन टी 20%*\n*सोंठ 7.5%* · *पिप्पली 7.5%*\nइलायची · लौंग · *वासा 2.5%*\n" +
+      "कुल *10 आयुर्वेदिक जड़ी-बूटियाँ*\n\n✅ *कैफीन नहीं*\nपूरी सूची: " + SITE + PRODUCT_PATH.bags,
+    ingSyrup:
+      "🌿 *TarOut लंग डिटॉक्स सिरप के अंदर क्या है*\n_प्रति 10 ml खुराक_\n\n*वासा 400mg*\n*मुलेठी 200mg* · *कंटकारी 200mg* · *भारंगी 200mg*\n" +
+      "तुलसी · हल्दी · बनफ़्शा · गोजिह्वा · सोमलता · सोंठ · काली मिर्च · पिप्पली (हर एक 30-100mg)\n\n✅ *शुगर-फ्री* · *12 जड़ी-बूटियाँ*\nपूरी सूची: " + SITE + PRODUCT_PATH.syrup,
+    benefits:
+      "🌬️ *TarOut आपके फेफड़ों को कैसे सहारा देता है*\n\n" +
+      "🚬 *धूम्रपान करने वाले और छोड़ चुके लोग*\nऐसी जड़ी-बूटियाँ जो पारंपरिक रूप से *गले को आराम* देने और रोज़ की दिनचर्या में *फेफड़ों को सहारा* देने के लिए इस्तेमाल होती हैं।\n\n" +
+      "🏙️ *शहर में रोज़ सफ़र करने वाले*\nट्रैफिक, धूल और शहर की हवा में घंटों रहने वालों के लिए एक गरम *रोज़ाना हर्बल आदत*।\n\n" +
+      "✅ *कैफीन नहीं*  ✅ *आयुर्वेदिक जड़ी-बूटियाँ*\n_नतीजे हर व्यक्ति में अलग हो सकते हैं। यह चिकित्सकीय सलाह का विकल्प नहीं है।_",
+    howto:
+      "☕ *TarOut कैसे इस्तेमाल करें*\n\n" +
+      "🍵 *टी बैग्स*: 1 बैग + 100-120 ml गरम पानी, 2-3 मिनट भिगोएँ, गरम पिएँ\n" +
+      "🍃 *टी पाउडर*: 1 चम्मच (2-3 g) 150 ml पानी में 2 मिनट उबालें, छानें\n" +
+      "🧴 *सिरप*: 10 ml दिन में दो बार, खाने के बाद\n\n" +
+      "_बेहतर नतीजों के लिए 3-6 महीने नियमित लें। बताई गई मात्रा से ज़्यादा न लें।_\n" + L.doctor,
+    formatHelp:
+      "*हमारे तीन प्रोडक्ट में फ़र्क*\n🍵 *हर्बल टी बैग्स* (20 प्रति पैक): सबसे आसान, आम चाय की तरह बनाएँ\n" +
+      "🍃 *हर्बल टी पाउडर* (100 g): लूज़ ब्लेंड, खुद तैयार करें\n🧴 *हर्बल सिरप* (200 ml): सीधे लें, किसी तैयारी की ज़रूरत नहीं\nजो आपकी दिनचर्या में फिट बैठे, वही चुनें।",
+    prices: pricesText(L),
+    safety: "TarOut एक आयुर्वेदिक हर्बल प्रोडक्ट है। नतीजे हर व्यक्ति में अलग हो सकते हैं और यह चिकित्सकीय सलाह या इलाज का विकल्प नहीं है।\n" + L.doctor,
+    delivery: "ऑर्डर 24 घंटे में प्रोसेस हो जाते हैं।\n" + L.dHyd + "\n" + L.dOther + "\nऑर्डर की स्थिति के लिए अपना ऑर्डर नंबर भेजें, हमारी टीम जाँच कर बताएगी।",
+    payment: "चेकआउट प्रीपेड है: UPI, सभी प्रमुख कार्ड और वॉलेट।\nअभी कैश ऑन डिलीवरी उपलब्ध नहीं है।",
+    returns: "कृपया हमारी रिटर्न और रिफंड पॉलिसी यहाँ पढ़ें:\n" + SITE + "/policies/refund-policy\nकिसी ऑर्डर में मदद के लिए *TALK* लिखें।",
+    contact: "आप यहीं चैट में या हमारी वेबसाइट पर ऑर्डर कर सकते हैं: " + SITE + "\nकिसी और मदद के लिए *हमसे बात करें* टैप करें।",
+    thanks: "आपका स्वागत है 🌿 विकल्प देखने के लिए कभी भी *MENU* लिखें।",
+    human: "ज़रूर, हमारी टीम जल्द से जल्द यहीं जवाब देगी।",
+    fallback: "आपके संदेश के लिए धन्यवाद 🌿 हम इस तरह मदद कर सकते हैं:",
+    ready: "*ऑर्डर करने के लिए तैयार हैं?* 🌿",
+    whichIng: "*कौन सी सामग्री देखना चाहेंगे?* 🌿",
+    order: (f, p, link, delivery) =>
+      `आपका ऑर्डर: ${L.name[f]}, ${PACKS[p].name} (${L.qty[p]}), ${inr(priceOf(f, p))}, फ्री डिलीवरी।\n\n` +
+      `यहाँ टैप करें, फिर "Buy it now" टैप करके डिलीवरी की जानकारी भरें और UPI, कार्ड या वॉलेट से भुगतान करें:\n${link}\n\n` +
+      `सिर्फ़ प्रीपेड, कैश ऑन डिलीवरी नहीं। 24 घंटे में डिस्पैच। ${delivery}`,
+    orderSecond: "भुगतान होते ही हम यहीं आपके ऑर्डर की पुष्टि करेंगे। विकल्प दोबारा देखने के लिए कभी भी MENU लिखें।",
+    nudge1: (label, total) => `आपका ${label} ऑर्डर (${total}) तैयार है और आपका इंतज़ार कर रहा है 🌿\nपूरा करने में कोई मदद चाहिए?`,
+    nudge2: (label, link) => `याद दिलाने के लिए: आपका ${label} ऑर्डर अभी भी इंतज़ार कर रहा है। जब चाहें यहाँ पूरा करें:\n${link}\nरिमाइंडर नहीं चाहिए तो STOP लिखें।`,
+    stop: "ठीक है, अब रिमाइंडर नहीं आएँगे। ज़रूरत हो तो कभी भी MENU लिखें।",
+    resendLink: (link) => `आपका पेमेंट लिंक फिर से यह रहा:\n${link}`,
+    paid: (name) => `✅ भुगतान मिल गया! आपका ऑर्डर ${name} कन्फ़र्म हो गया है।\nहम 24 घंटे में डिस्पैच करेंगे और ट्रैकिंग की जानकारी यहीं भेजेंगे। TarOut चुनने के लिए धन्यवाद 🌿`,
+  };
+})();
 
-function ingredientsText() {
-  const lines = Object.entries(FORMATS).map(([k, f]) =>
-    INGREDIENTS[k] && INGREDIENTS[k].length
-      ? `• ${f.name}: ${INGREDIENTS[k].join(", ")}`
-      : `• ${f.name}: full ingredient list here ${SITE}${PRODUCT_PATH[k]}`);
-  return "What's inside TarOut 🌿\n" + lines.join("\n") + "\n\n" + DOCTOR_NOTE;
-}
+TX.te = (() => {
+  const L = {
+    short: { bags: "టీ బ్యాగ్స్", powder: "టీ పౌడర్", syrup: "సిరప్" },
+    name: { bags: "హెర్బల్ టీ బ్యాగ్స్", powder: "హెర్బల్ టీ పౌడర్", syrup: "హెర్బల్ సిరప్" },
+    size: { bags: "20 బ్యాగులు", powder: "100 గ్రా", syrup: "200 ml, షుగర్ ఫ్రీ" },
+    qty: { kickstart: "1 ప్యాక్", ritual: "3 ప్యాక్స్", lifestyle: "5 ప్యాక్స్" },
+    save: (n) => `(${inr(n)} ఆదా)`,
+    btn: { shop: "ఇప్పుడే కొనండి", benefits: "ప్రయోజనాలు", ingredients: "పదార్థాలు", talk: "మాతో మాట్లాడండి", detoxTea: "డిటాక్స్ టీ", herbalSyrup: "హెర్బల్ సిరప్", resend: "లింక్ మళ్ళీ పంపండి" },
+    pricesHead: "🔥 *పరిమిత కాల ఆఫర్ ధరలు* (ఉచిత డెలివరీ)",
+    doctor: "మీరు గర్భవతి అయితే, క్రమం తప్పకుండా మందులు వాడుతుంటే లేదా ఏదైనా ఆరోగ్య సమస్య ఉంటే, వాడే ముందు అర్హత కలిగిన డాక్టర్ సలహా తీసుకోండి.",
+    dHyd: "హైదరాబాద్: 1-3 పనిదినాలు.", dOther: "ఇతర నగరాలు: మా బృందం సమయం తెలియజేస్తుంది.",
+  };
+  return { ...L,
+    welcome:
+      "🌿 *TarOut కు స్వాగతం* 🌿\n\n" +
+      "ఆయుర్వేద హెర్బల్ *లంగ్ డిటాక్స్* — *ధూమపానం చేసేవారు, మానేసినవారు, నగరంలో రోజూ ప్రయాణించేవారి* కోసం.\n\n" +
+      "✅ *కెఫిన్ లేదు*\n✅ *భారతదేశంలో తయారీ*\n✅ *ఉచిత డెలివరీ*\n\n" +
+      "🔥 *పరిమిత కాల ఆఫర్*\n" + offerLines(L) + "\n☕ టీ కేవలం *2-3 నిమిషాల్లో* సిద్ధం\n\n" +
+      "_ప్రతిరోజూ మెరుగ్గా శ్వాస తీసుకోండి._ కింద నొక్కండి 👇\n🌐 English: *English* · हिंदी: *Hindi*",
+    chooseIntro: "*మీ TarOut ఎంచుకోండి* 👇\n\n" + productLines(L) + "\n\n🔥 *పరిమిత కాల ఆఫర్* · 🚚 *ఉచిత డెలివరీ*",
+    card: {
+      bags: `*హెర్బల్ టీ బ్యాగ్స్* 🍵\n*20 టీ బ్యాగులు* · *2-3 నిమిషాల్లో* సిద్ధం\n✅ *కెఫిన్ లేదు*\n✅ *ములేఠి, గ్రీన్ టీ, శొంఠి, పిప్పళ్లు* ఇంకా మరిన్ని`,
+      powder: `*హెర్బల్ టీ పౌడర్* 🍃\n*100 గ్రా లూజ్ బ్లెండ్*\n✅ *కెఫిన్ లేదు · షుగర్ లేదు · GMO ఫ్రీ*\n✅ ఒకే బ్లెండ్‌లో *10 ఆయుర్వేద మూలికలు*`,
+      syrup: `*హెర్బల్ సిరప్* 🧴\n*200 ml · షుగర్ ఫ్రీ*\n✅ *అడ్డసరం, ములేఠి, తులసి, పసుపు* ఇంకా మరిన్ని\n✅ నేరుగా తీసుకోవచ్చు, తయారీ అవసరం లేదు`,
+    },
+    choosePack: "*మీ ప్యాక్ ఎంచుకోండి* 💰  🔥 *పరిమిత కాల ఆఫర్*",
+    packNote: "_మెరుగైన ఫలితాల కోసం 3-6 నెలలు వాడండి._",
+    ingTea:
+      "🌿 *TarOut డిటాక్స్ టీ లోపల ఏముంది*\n\n*ములేఠి 30%* · *గ్రీన్ టీ 20%*\n*శొంఠి 7.5%* · *పిప్పళ్లు 7.5%*\nయాలకులు · లవంగాలు · *అడ్డసరం 2.5%*\n" +
+      "మొత్తం *10 ఆయుర్వేద మూలికలు*\n\n✅ *కెఫిన్ లేదు*\nపూర్తి జాబితా: " + SITE + PRODUCT_PATH.bags,
+    ingSyrup:
+      "🌿 *TarOut లంగ్ డిటాక్స్ సిరప్ లోపల ఏముంది*\n_10 ml డోసుకు_\n\n*అడ్డసరం 400mg*\n*ములేఠి 200mg* · *కంటకారి 200mg* · *భారంగి 200mg*\n" +
+      "తులసి · పసుపు · బనఫ్షా · గోజిహ్వ · సోమలత · శొంఠి · మిరియాలు · పిప్పళ్లు (ఒక్కోటి 30-100mg)\n\n✅ *షుగర్ ఫ్రీ* · *12 మూలికలు*\nపూర్తి జాబితా: " + SITE + PRODUCT_PATH.syrup,
+    benefits:
+      "🌬️ *TarOut మీ ఊపిరితిత్తులకు ఎలా తోడ్పడుతుంది*\n\n" +
+      "🚬 *ధూమపానం చేసేవారు & మానేసినవారు*\nసంప్రదాయంగా *గొంతుకు ఉపశమనం* కోసం, రోజువారీ అలవాటులో *ఊపిరితిత్తులకు తోడ్పాటు* కోసం వాడే మూలికలు.\n\n" +
+      "🏙️ *నగరంలో రోజూ ప్రయాణించేవారు*\nట్రాఫిక్, దుమ్ము, నగర గాలిలో గంటల తరబడి ఉండేవారి కోసం వెచ్చని *రోజువారీ హెర్బల్ అలవాటు*.\n\n" +
+      "✅ *కెఫిన్ లేదు*  ✅ *ఆయుర్వేద మూలికలు*\n_ఫలితాలు ఒక్కొక్కరికి ఒక్కోలా ఉండవచ్చు. ఇది వైద్య సలహాకు ప్రత్యామ్నాయం కాదు._",
+    howto:
+      "☕ *TarOut ఎలా వాడాలి*\n\n" +
+      "🍵 *టీ బ్యాగ్స్*: 1 బ్యాగ్ + 100-120 ml వేడి నీళ్లు, 2-3 నిమిషాలు ఉంచి, వెచ్చగా తాగండి\n" +
+      "🍃 *టీ పౌడర్*: 1 టీస్పూన్ (2-3 g) 150 ml నీళ్లలో 2 నిమిషాలు మరిగించి, వడకట్టండి\n" +
+      "🧴 *సిరప్*: 10 ml రోజుకు రెండుసార్లు, భోజనం తర్వాత\n\n" +
+      "_మెరుగైన ఫలితాల కోసం 3-6 నెలలు క్రమం తప్పకుండా వాడండి. సూచించిన మోతాదు మించకండి._\n" + L.doctor,
+    formatHelp:
+      "*మా మూడు ఉత్పత్తుల మధ్య తేడా*\n🍵 *హెర్బల్ టీ బ్యాగ్స్* (ప్యాక్‌కు 20): అత్యంత సులభం, మామూలు టీలా తయారుచేయండి\n" +
+      "🍃 *హెర్బల్ టీ పౌడర్* (100 g): లూజ్ బ్లెండ్, మీరే తయారుచేసుకోవాలి\n🧴 *హెర్బల్ సిరప్* (200 ml): నేరుగా తీసుకోవచ్చు, తయారీ అవసరం లేదు\nమీ దినచర్యకు సరిపోయేది ఎంచుకోండి.",
+    prices: pricesText(L),
+    safety: "TarOut ఒక ఆయుర్వేద హెర్బల్ ఉత్పత్తి. ఫలితాలు ఒక్కొక్కరికి ఒక్కోలా ఉండవచ్చు; ఇది వైద్య సలహాకు లేదా చికిత్సకు ప్రత్యామ్నాయం కాదు.\n" + L.doctor,
+    delivery: "ఆర్డర్లు 24 గంటల్లో ప్రాసెస్ అవుతాయి.\n" + L.dHyd + "\n" + L.dOther + "\nఆర్డర్ స్థితి కోసం మీ ఆర్డర్ నంబర్ పంపండి, మా బృందం చూసి చెబుతుంది.",
+    payment: "చెల్లింపు ప్రీపెయిడ్: UPI, అన్ని ప్రధాన కార్డులు, వాలెట్లు.\nప్రస్తుతం క్యాష్ ఆన్ డెలివరీ అందుబాటులో లేదు.",
+    returns: "దయచేసి మా రిటర్న్ & రీఫండ్ పాలసీ ఇక్కడ చదవండి:\n" + SITE + "/policies/refund-policy\nఏదైనా ఆర్డర్‌కు సహాయం కోసం *TALK* అని టైప్ చేయండి.",
+    contact: "మీరు ఇక్కడే చాట్‌లో లేదా మా వెబ్‌సైట్‌లో ఆర్డర్ చేయవచ్చు: " + SITE + "\nఇతర సహాయం కోసం *మాతో మాట్లాడండి* నొక్కండి.",
+    thanks: "ధన్యవాదాలు 🌿 ఎంపికలు చూడటానికి ఎప్పుడైనా *MENU* అని టైప్ చేయండి.",
+    human: "తప్పకుండా, మా బృందం వీలైనంత త్వరగా ఇక్కడే జవాబిస్తుంది.",
+    fallback: "మీ సందేశానికి ధన్యవాదాలు 🌿 మేము ఇలా సహాయపడగలం:",
+    ready: "*ఆర్డర్ చేయడానికి సిద్ధమా?* 🌿",
+    whichIng: "*ఏ పదార్థాల వివరాలు చూడాలి?* 🌿",
+    order: (f, p, link, delivery) =>
+      `మీ ఆర్డర్: ${L.name[f]}, ${PACKS[p].name} (${L.qty[p]}), ${inr(priceOf(f, p))}, ఉచిత డెలివరీ.\n\n` +
+      `ఇక్కడ నొక్కి, "Buy it now" నొక్కి డెలివరీ వివరాలు నమోదు చేసి UPI, కార్డ్ లేదా వాలెట్‌తో చెల్లించండి:\n${link}\n\n` +
+      `ప్రీపెయిడ్ మాత్రమే, క్యాష్ ఆన్ డెలివరీ లేదు. 24 గంటల్లో డిస్పాచ్. ${delivery}`,
+    orderSecond: "మీ చెల్లింపు పూర్తయిన వెంటనే ఇక్కడే ఆర్డర్ ధృవీకరిస్తాం. ఎంపికలు మళ్లీ చూడటానికి ఎప్పుడైనా MENU అని టైప్ చేయండి.",
+    nudge1: (label, total) => `మీ ${label} ఆర్డర్ (${total}) సిద్ధంగా ఉంది 🌿\nపూర్తి చేయడానికి సహాయం కావాలా?`,
+    nudge2: (label, link) => `గుర్తుచేస్తున్నాం: మీ ${label} ఆర్డర్ ఇంకా వేచి ఉంది. మీకు వీలైనప్పుడు ఇక్కడ పూర్తి చేయండి:\n${link}\nరిమైండర్లు వద్దనుకుంటే STOP అని టైప్ చేయండి.`,
+    stop: "సరే, ఇక రిమైండర్లు రావు. అవసరమైతే ఎప్పుడైనా MENU అని టైప్ చేయండి.",
+    resendLink: (link) => `మీ చెల్లింపు లింక్ మళ్లీ ఇదిగో:\n${link}`,
+    paid: (name) => `✅ చెల్లింపు అందింది! మీ ఆర్డర్ ${name} నిర్ధారితమైంది.\n24 గంటల్లో డిస్పాచ్ చేసి ట్రాకింగ్ వివరాలు ఇక్కడే పంపుతాం. TarOut ఎంచుకున్నందుకు ధన్యవాదాలు 🌿`,
+  };
+})();
 
-const TEXT = {
-  welcome:
-    "🌿 *Welcome to TarOut* 🌿\n\n" +
-    "Ayurvedic herbal *lung detox*, made for *smokers, ex-smokers & city commuters*.\n\n" +
-    "✅ *No caffeine*\n✅ *Made in India*\n✅ *Free delivery*\n✅ *From ₹399*\n\n" +
-    "_Breathe better, every day._ Tap below 👇",
-  chooseIntro:
-    "*Choose your TarOut* 👇\n\n" +
-    "1️⃣ *Herbal Tea Bags*: 20 bags\n2️⃣ *Herbal Tea Powder*: 100 g\n3️⃣ *Herbal Syrup*: 200 ml, sugar free\n\n" +
-    "💰 *From ₹399* · 🚚 *Free delivery*",
-  ingTea:
-    "🌿 *Inside TarOut Detox Tea*\n\n" +
-    "*Mulethi 30%* · *Green Tea 20%*\n*Sunthi 7.5%* · *Pippali 7.5%*\nElaichi · Laung · *Vasaka 2.5%*\n" +
-    "*10 Ayurvedic herbs* in total\n\n✅ *No caffeine*\nFull list: " + SITE + PRODUCT_PATH.bags,
-  ingSyrup:
-    "🌿 *Inside TarOut Lung Detox Syrup*\n_Per 10 ml serving_\n\n" +
-    "*Vasaka 400mg*\n*Mulethi 200mg* · *Kantkari 200mg* · *Bharangi 200mg*\n" +
-    "Tulsi · Haldi · Banafsha · Gojihva · Somalata · Sunth · Marich · Pippali (30-100mg each)\n\n" +
-    "✅ *Sugar free* · *12 herbs*\nFull list: " + SITE + PRODUCT_PATH.syrup,
-  benefits:
-    "🌬️ *How TarOut supports your lungs*\n\n" +
-    "🚬 *Smokers & ex-smokers*\nHerbs traditionally used to *soothe the throat* and *support the lungs* as part of a daily routine.\n\n" +
-    "🏙️ *City commuters*\nA warm *daily herbal ritual* for people who spend hours in traffic, dust and city air.\n\n" +
-    "✅ *No caffeine*  ✅ *Ayurvedic herbs*\n_Results vary from person to person. Not a substitute for medical advice._",
-  get ingredients() { return ingredientsText(); },
-  get prices() { return "Our packs (same price for the syrup, tea bags and tea powder):\n" + packsLines() + "\nFree delivery."; },
-  formatHelp:
-    "*How our three products differ*\n" +
-    "🍵 *Herbal Tea Bags* (20 per pack): easiest, brew like regular tea\n" +
-    "🍃 *Herbal Tea Powder* (100 g): loose blend you prepare yourself\n" +
-    "🧴 *Herbal Syrup* (200 ml): ready to take, no preparation\n" +
-    "Pick whichever fits your routine.",
-  howto:
-    "☕ *How to use TarOut*\n\n" +
-    "🍵 *Tea Bags*: 1 bag + 100-120 ml hot water, steep 2-3 minutes, sip warm\n" +
-    "🍃 *Tea Powder*: 1 teaspoon (2-3 g) in 150 ml water, boil 2 minutes, filter\n" +
-    "🧴 *Syrup*: 10 ml twice a day after meals\n\n" +
-    "_Use regularly for 3-6 months for better results. Do not exceed the stated dose._\n" + DOCTOR_NOTE,
-  safety:
-    "TarOut is an Ayurvedic herbal product. Results vary from person to person and it is not a substitute for medical advice or treatment.\n" + DOCTOR_NOTE,
-  delivery:
-    "Orders are processed within 24 hours.\n" + DELIVERY_HYD + "\n" + DELIVERY_OTHER + "\n" +
-    "For order status, please send your order number and our team will check it for you.",
-  payment:
-    "Checkout is prepaid: UPI, all major cards and wallets.\nCash on Delivery is not available at the moment.",
-  returns:
-    "Please read our return and refund policy here:\n" + SITE + "/policies/refund-policy\nFor help with a specific order, type TALK and our team will assist.",
-  contact:
-    "You can order right here in chat or on our website: " + SITE + "\nFor anything else, tap Talk to us and our team will reply.",
-  thanks: "You're welcome 🌿 Type *MENU* anytime to see options.",
-  human:
-    "Sure, our team will reply here as soon as possible.",
-  fallback: "Thanks for your message 🌿 Here is how we can help:",
-};
+// Customer language: remembered per phone number (en by default). Customers can type Hindi / Telugu / English, or just write in that script.
+const langOf = new Map();
+const T = (to) => TX[langOf.get(to) || "en"];
+const LANG_WORDS = [
+  ["hi", /^(hindi|हिंदी|हिन्दी)$/i],
+  ["te", /^(telugu|తెలుగు)$/i],
+  ["en", /^(english|अंग्रेज़ी|अंग्रेजी|ఇంగ్లీష్|ఆంగ్లం)$/i],
+];
 
 // Typed words -> answer. First match wins. (Common Hindi words included.)
 const KEYWORDS = [
-  ["human", /human|\bagent\b|\bperson\b|call me|talk to|speak to|complaint|support|problem|baat/],
-  ["returns", /return|refund|replace|cancel|damage|wrong/],
-  ["payment", /\bcod\b|cash|payment|pay\b|upi|card/],
-  ["delivery", /deliver|shipping|ship|dispatch|track|courier|where is|status|kab aa|kab tak/],
-  ["prices", /price|cost|\brate\b|offer|discount|kitna|daam|kimat|how much/],
-  ["safety", /pregnan|safe|side effect|medication|medicine|diabet|\bbp\b|child|kids|\bcure|treat|result|\bwork/],
-  ["benefits", /benefit|smok|cigar|pollut|commut|how (does|do|can) (it|this|tarout) help/],
-  ["howto", /how to|how do|how can|\buse\b|dose|directions|kaise|take it/],
+  ["human", /human|\bagent\b|\bperson\b|call me|talk to|speak to|complaint|support|problem|baat|बात|मदद|సహాయం|మాట్లాడ/],
+  ["returns", /return|refund|replace|cancel|damage|wrong|रिफंड|वापस|రీఫండ్|తిరిగి ఇ/],
+  ["payment", /\bcod\b|cash|payment|pay\b|upi|card|भुगतान|पेमेंट|చెల్లింపు|పేమెంట్/],
+  ["delivery", /deliver|shipping|ship|dispatch|track|courier|where is|status|kab aa|kab tak|डिलीवरी|कब तक|డెలివరీ|ఎప్పుడు/],
+  ["prices", /price|cost|\brate\b|offer|discount|kitna|daam|kimat|how much|कीमत|दाम|ऑफर|कितना|ధర|రేటు|ఆఫర్|ఎంత/],
+  ["safety", /pregnan|safe|side effect|medication|medicine|diabet|\bbp\b|child|kids|\bcure|treat|result|\bwork|गर्भवती|साइड इफेक्ट|దుష్ప్రభావ|గర్భ/],
+  ["benefits", /benefit|smok|cigar|pollut|commut|how (does|do|can) (it|this|tarout) help|फायदे|फ़ायदे|लाभ|धूम्रपान|ప్రయోజన|ధూమపాన/],
+  ["howto", /how to|how do|how can|\buse\b|dose|directions|kaise|take it|कैसे|इस्तेमाल|ఎలా|వాడ/],
   ["choose", /help me choose|which (one|product)|differen|recommend|suggest/],
-  ["ingredients", /ingredient|\bherbs\b|sugar|compos|contain|made of|made from|what is in|mulethi|tulsi|tulasi/],
-  ["products", /product|available|catalog|range|collection|what do you (sell|have)|interested|more details|share details|\binfo/],
-  ["shop", /buy|order|syrup|\btea\b|powder|\bbags?\b|\bpacks?\b|purchase|chahiye|kharid/],
+  ["ingredients", /ingredient|\bherbs\b|sugar|compos|contain|made of|made from|what is in|mulethi|tulsi|tulasi|सामग्री|పదార్థ/],
+  ["products", /product|available|catalog|range|collection|what do you (sell|have)|interested|more details|share details|\binfo|प्रोडक्ट|उत्पाद|ప్రొడక్ట్|ఉత్పత్తు/],
+  ["shop", /buy|order|syrup|\btea\b|powder|\bbags?\b|\bpacks?\b|purchase|chahiye|kharid|खरीद|ऑर्डर|चाहिए|కొను|ఆర్డర్|కావాలి|సిరప్|सिरप|पाउडर|పౌడర్/],
   ["contact", /address|location|where are you|store|contact|phone|number/],
   ["thanks", /^(thanks|thank you|thx|ok|okay)\b/],
-  ["welcome", /^(hi|hii|hello|hey|hlo|menu|start|namaste)\b/],
+  ["welcome", /^(hi|hii|hello|hey|hlo|menu|start|namaste)\b|^(नमस्ते|नमस्कार|हेलो|मेन्यू|హలో|హాయ్|నమస్కారం|మెనూ)/],
 ];
 // ===================== END OF EDIT SECTION =====================
 
@@ -275,25 +437,27 @@ const sendList = (to, body, buttonLabel, rows) =>
     },
   });
 
-const sendWelcome = (to, intro = TEXT.welcome) => {
-  if (intro === TEXT.welcome) logLead("welcome_shown", to);
-  return intro === TEXT.welcome
-    ? sendButtons(to, intro, [
-        { id: "shop", title: "Shop now" },
-        { id: "benefits", title: "How it helps" },
-        { id: "ingredients", title: "Ingredients" },
-      ], photo(PHOTOS.welcome))
-    : sendButtons(to, intro, [
-        { id: "shop", title: "Shop now" },
-        { id: "ingredients", title: "Ingredients" },
-        { id: "human", title: "Talk to us" },
-      ]);
+// fallback = true: short "thanks for your message" version (no big picture)
+const sendWelcome = (to, fallback = false) => {
+  const L = T(to);
+  if (!fallback) logLead("welcome_shown", to);
+  return fallback
+    ? sendButtons(to, L.fallback, [
+        { id: "shop", title: L.btn.shop },
+        { id: "ingredients", title: L.btn.ingredients },
+        { id: "human", title: L.btn.talk },
+      ])
+    : sendButtons(to, L.welcome, [
+        { id: "shop", title: L.btn.shop },
+        { id: "benefits", title: L.btn.benefits },
+        { id: "ingredients", title: L.btn.ingredients },
+      ], photo(PHOTOS.welcome));
 };
 
 const sendNextSteps = (to) =>
-  sendButtons(to, "*Ready to order?* 🌿", [
-    { id: "shop", title: "Shop now" },
-    { id: "human", title: "Talk to us" },
+  sendButtons(to, T(to).ready, [
+    { id: "shop", title: T(to).btn.shop },
+    { id: "human", title: T(to).btn.talk },
   ]);
 
 const sendWho = (to) =>
@@ -307,25 +471,25 @@ const sendWho = (to) =>
 const sendFormats = (to, withImage = false) =>
   sendButtons(
     to,
-    TEXT.chooseIntro,
-    Object.keys(FORMATS).map((k) => ({ id: "fmt_" + k, title: FORMAT_TITLES[k] })),
+    T(to).chooseIntro,
+    Object.keys(FORMATS).map((k) => ({ id: "fmt_" + k, title: T(to).short[k] })),
     withImage ? photo(PHOTOS.welcome) : ""
   );
 const sendProducts = (to, withImage = false) => sendFormats(to, withImage);
 
 const sendIngredientsMenu = (to) =>
-  sendButtons(to, "*Which ingredients would you like to see?* 🌿", [
-    { id: "ing_tea", title: "Detox Tea" },
-    { id: "ing_syrup", title: "Herbal Syrup" },
-    { id: "human", title: "Talk to us" },
+  sendButtons(to, T(to).whichIng, [
+    { id: "ing_tea", title: T(to).btn.detoxTea },
+    { id: "ing_syrup", title: T(to).btn.herbalSyrup },
+    { id: "human", title: T(to).btn.talk },
   ]);
 // Info message = picture + text + "Shop now / Talk to us" buttons in ONE message, so the buttons can never arrive before the picture.
 const sendInfo = (to, file, text) =>
-  sendButtons(to, text + "\n\n*Ready to order?* 🌿",
-    [{ id: "shop", title: "Shop now" }, { id: "human", title: "Talk to us" }], photo(file));
-const sendIngredients = (to, which) => sendInfo(to, which === "tea" ? PHOTOS.ingTea : PHOTOS.syrup, which === "tea" ? TEXT.ingTea : TEXT.ingSyrup);
-const sendBenefits = (to) => sendInfo(to, PHOTOS.bags, TEXT.benefits);
-const sendHowTo = (to) => sendInfo(to, PHOTOS.brew, TEXT.howto);
+  sendButtons(to, text + "\n\n" + T(to).ready,
+    [{ id: "shop", title: T(to).btn.shop }, { id: "human", title: T(to).btn.talk }], photo(file));
+const sendIngredients = (to, which) => sendInfo(to, which === "tea" ? PHOTOS.ingTea : PHOTOS.syrup, which === "tea" ? T(to).ingTea : T(to).ingSyrup);
+const sendBenefits = (to) => sendInfo(to, PHOTOS.bags, T(to).benefits);
+const sendHowTo = (to) => sendInfo(to, PHOTOS.brew, T(to).howto);
 
 const sendSafety = (to) =>
   sendButtons(to, "One last check: are you pregnant, taking regular medication, or do you have a health condition?", [
@@ -334,14 +498,15 @@ const sendSafety = (to) =>
   ]);
 
 // Product card: product photo on top, short bold points, then the three pack buttons
-const sendPacks = (to, format) =>
-  sendButtons(
+const sendPacks = (to, format) => {
+  const L = T(to);
+  return sendButtons(
     to,
-    `${CARD[format]}\n\n*Choose your pack* 💰\n` + packsLines() +
-      `\n\n_Use for 3-6 months for better results._\nℹ️ ${DOCTOR_NOTE}`,
-    Object.entries(PACKS).map(([key, p]) => ({ id: "pack_" + key, title: p.title })),
+    `${L.card[format]}\n\n${L.choosePack}\n` + packLines(L, format) + `\n\n${L.packNote}\nℹ️ ${L.doctor}`,
+    Object.keys(PACKS).map((key) => ({ id: "pack_" + key, title: packTitle(format, key) })),
     photo(PHOTOS[format])
   );
+};
 
 // ---------- helpers ----------
 function session(from) {
@@ -384,41 +549,34 @@ function scheduleNudges(from) {
   const t1 = setTimeout(() => {
     const p = pending.get(from);
     if (!p) return;
-    sendButtons(from, `Your ${p.label} order (₹${p.total}) is ready and waiting 🌿\nNeed any help completing it?`, [
-      { id: "resend_link", title: "Send link again" },
-      { id: "human", title: "Talk to us" },
+    sendButtons(from, T(from).nudge1(p.label, p.total), [
+      { id: "resend_link", title: T(from).btn.resend },
+      { id: "human", title: T(from).btn.talk },
     ]);
   }, NUDGE_1_MS);
   const t2 = setTimeout(() => {
     const p = pending.get(from);
     if (!p) return;
-    sendText(from, `Just a reminder: your ${p.label} order is still waiting. Complete it here whenever you're ready:\n${p.link}\nReply STOP if you don't want reminders.`);
+    sendText(from, T(from).nudge2(p.label, p.link));
     pending.delete(from);
   }, NUDGE_2_MS);
   nudgeTimers.set(from, [t1, t2]);
 }
 
 async function finishOrder(from, s) {
-  const f = FORMATS[s.format], pk = PACKS[s.pack];
-  const delivery = !s.pin
-    ? DELIVERY_HYD + " " + DELIVERY_OTHER
-    : /^500/.test(s.pin) ? DELIVERY_HYD : "Delivery time for your pincode: " + DELIVERY_OTHER.replace("Other cities: ", "");
+  const L = T(from), f = FORMATS[s.format], pk = PACKS[s.pack];
+  const delivery = !s.pin ? L.dHyd + " " + L.dOther : /^500/.test(s.pin) ? L.dHyd : L.dOther;
   const link = cartLink(s, from);
   logLead("link_sent", from, s);
-  pending.set(from, { link, label: `${f.name} ${pk.name}`, total: pk.price.toLocaleString("en-IN") });
+  pending.set(from, { link, label: `${L.name[s.format]} ${pk.name}`, total: inr(priceOf(s.format, s.pack)) });
   scheduleNudges(from);
-  await sendText(
-    from,
-    `Your order: ${f.name}, ${pk.name} (${pk.qty}), ₹${pk.price.toLocaleString("en-IN")}, free delivery.\n\n` +
-      `Tap here, then tap "Buy it now" to enter your delivery details and pay by UPI, card or wallet:\n${link}\n\n` +
-      `Prepaid only, no Cash on Delivery. Dispatch within 24 hours. ${delivery}`
-  );
-  await sendText(from, "Once you've paid, we'll confirm your order here. Type MENU anytime to see options again.");
+  await sendText(from, L.order(s.format, s.pack, link, delivery));
+  await sendText(from, L.orderSecond);
   reset(from);
 }
 
 const typedFormat = (t) =>
-  /syrup/.test(t) ? "syrup" : /powder/.test(t) ? "powder" : /\bbags?\b|tea ?bag/.test(t) ? "bags" : null;
+  /syrup|सिरप|సిరప్/.test(t) ? "syrup" : /powder|पाउडर|పౌడర్/.test(t) ? "powder" : /\bbags?\b|tea ?bag|बैग|బ్యాగ్/.test(t) ? "bags" : null;
 
 function startShop(from, s) {
   logLead("started", from, s);
@@ -441,13 +599,13 @@ async function chooseFormat(from, s, fmt) {
 const aiCount = new Map(); // phone -> { day, n }
 function aiSystemPrompt() {
   const prods = Object.values(FORMATS).map((f) => `${f.name} (${f.note})`).join("; ");
-  const packs = Object.values(PACKS).map((p) => `${p.name}: ${p.qty} for Rs ${p.price}`).join("; ");
+  const packs = FORMAT_KEYS.map((f) => `${FORMATS[f].name}: Kickstart (1 pack) Rs ${PRICE[f].kickstart}, Ritual (3 packs) Rs ${PRICE[f].ritual}, Lifestyle (5 packs) Rs ${PRICE[f].lifestyle}`).join("; ");
   const ing = Object.entries(FORMATS)
     .filter(([k]) => INGREDIENTS[k] && INGREDIENTS[k].length)
     .map(([k, f]) => `${f.name} ingredients: ${INGREDIENTS[k].join(", ")}`).join("\n");
   return `You are the WhatsApp assistant for TarOut, an Ayurvedic herbal lung-detox brand (${SITE}). Answer the customer's question in at most 60 words, in the language they wrote in (English, Hindi or Telugu), friendly, plain text, no markdown.
 Facts you may use:
-- Products: ${prods}. Packs (same price for every product): ${packs}. Free delivery.
+- Products: ${prods}. Limited offer prices (the pack MRP is Rs 399 per pack): ${packs}. Free delivery.
 - Orders are prepaid only (UPI, cards, wallets), no Cash on Delivery. Dispatch within 24 hours. ${DELIVERY_HYD} ${DELIVERY_OTHER}
 - Website: ${SITE}
 ${ing}
@@ -492,10 +650,24 @@ async function handle(from, id, text) {
   if (id) logLead("tap", from, s, id);
   else if (text) logLead("typed", from, s, text.slice(0, 200));
 
+  // Language: typing Hindi / Telugu / English switches it; writing in Hindi or Telugu script switches it automatically
+  if (!id && text) {
+    const word = t.replace(/[\s.!]+/g, "");
+    const pick = LANG_WORDS.find(([, re]) => re.test(word));
+    if (pick) {
+      langOf.set(from, pick[0]);
+      logLead("language_set", from, s, pick[0]);
+      reset(from);
+      return sendWelcome(from);
+    }
+    const det = /[\u0C00-\u0C7F]/.test(text) ? "te" : /[\u0900-\u097F]/.test(text) ? "hi" : null;
+    if (det && langOf.get(from) !== det) { langOf.set(from, det); logLead("language_set", from, s, det + " (detected)"); }
+  }
+
   // Opt out of reminders
   if (!id && /^(stop|unsubscribe)$/.test(t) && s.step !== "ask_name" && s.step !== "ask_address") {
     clearNudges(from); pending.delete(from);
-    return sendText(from, "Okay, no more reminders. Type MENU anytime if you need us.");
+    return sendText(from, T(from).stop);
   }
 
   // Typed answers while filling in the order form
@@ -515,7 +687,7 @@ async function handle(from, id, text) {
     const f = FORMATS[s.format], pk = PACKS[s.pack];
     return sendButtons(
       from,
-      `Please confirm your order:\n• ${f.name}, ${pk.name} (${pk.qty})\n• Total: ₹${pk.price.toLocaleString("en-IN")}\n` +
+      `Please confirm your order:\n• ${f.name}, ${pk.name} (${T(from).qty[s.pack]})\n• Total: ${inr(priceOf(s.format, s.pack))}\n` +
         `• Name: ${s.name}\n• Deliver to: ${s.address}`,
       [{ id: "confirm_order", title: "Get payment link" }, { id: "restart", title: "Start over" }]
     );
@@ -524,11 +696,11 @@ async function handle(from, id, text) {
   // Button and list taps
   if (id === "shop") return startShop(from, s);
   if (id && id.startsWith("who_")) { s.audience = id.slice(4); s.step = "pick_format"; return sendProducts(from); }
-  if (id === "fmt_help") { await sendText(from, TEXT.formatHelp); return sendFormats(from); }
+  if (id === "fmt_help") { await sendText(from, T(from).formatHelp); return sendFormats(from); }
   if (id && id.startsWith("fmt_") && FORMATS[id.slice(4)]) return chooseFormat(from, s, id.slice(4));
   if (id === "safe_ok" && s.format) { s.step = "pick_pack"; return sendPacks(from, s.format); }
   if (id === "safe_yes" && s.format) {
-    await sendText(from, TEXT.safety);
+    await sendText(from, T(from).safety);
     return sendButtons(from, "Would you like to talk to our team first, or continue to order?", [
       { id: "human", title: "Talk to us" },
       { id: "safe_ok", title: "Continue to order" },
@@ -544,7 +716,7 @@ async function handle(from, id, text) {
   if (id === "restart") { reset(from); return sendWelcome(from); }
   if (id === "resend_link") {
     const p = pending.get(from);
-    if (p) return sendText(from, `Here is your payment link again:\n${p.link}`);
+    if (p) return sendText(from, T(from).resendLink(p.link));
     return sendWelcome(from);
   }
   if (id === "ingredients") return sendIngredientsMenu(from);
@@ -557,7 +729,7 @@ async function handle(from, id, text) {
   const key = (KEYWORDS.find(([, re]) => re.test(t)) || [])[0];
   if (key === "human") return talkToHuman(from, s);
   if (key === "products") { logLead("started", from, s); s.step = "pick_format"; return sendProducts(from, true); }
-  if (key === "choose") { await sendText(from, TEXT.formatHelp); return sendFormats(from); }
+  if (key === "choose") { await sendText(from, T(from).formatHelp); return sendFormats(from); }
   if (key === "benefits") return sendBenefits(from);
   if (key === "howto") return sendHowTo(from);
   if (key === "ingredients") {
@@ -566,7 +738,7 @@ async function handle(from, id, text) {
   }
   if (key === "shop") { const fmt = typedFormat(t); return fmt ? chooseFormat(from, s, fmt) : startShop(from, s); }
   if (key === "welcome") return sendWelcome(from);
-  if (key && TEXT[key]) { await sendText(from, TEXT[key]); return sendNextSteps(from); }
+  if (key && typeof T(from)[key] === "string") { await sendText(from, T(from)[key]); return sendNextSteps(from); }
 
   // Anything else: never say "I didn't understand". Log it for the team, try an AI answer, else show the menu.
   if (text) {
@@ -579,7 +751,7 @@ async function handle(from, id, text) {
   if (s.step === "safety") return sendSafety(from);
   if (s.step === "pick_pack" && s.format) return sendPacks(from, s.format);
 
-  return sendWelcome(from, TEXT.fallback);
+  return sendWelcome(from, true);
 }
 
 async function talkToHuman(from, s = {}) {
@@ -587,7 +759,7 @@ async function talkToHuman(from, s = {}) {
   clearNudges(from);
   logLead("human_requested", from, s);
   reset(from);
-  return sendText(from, TEXT.human);
+  return sendText(from, T(from).human);
 }
 
 // ---------- signature checks ----------
@@ -665,11 +837,7 @@ app.post("/shopify/order-paid", (req, res) => {
       clearNudges(from);
       pending.delete(from);
       logLead("paid", from, {}, o.name || "");
-      sendText(
-        from,
-        `✅ Payment received! Your order ${o.name || ""} is confirmed.\n` +
-          `We'll dispatch within 24 hours and share tracking details here. Thank you for choosing TarOut 🌿`
-      );
+      sendText(from, T(from).paid(o.name || ""));
     }
   } catch (e) {
     console.error(e);
