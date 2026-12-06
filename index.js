@@ -142,7 +142,7 @@ TX.en = (() => {
       "Ayurvedic herbal *lung detox*, made for *smokers, ex-smokers & city commuters*.\n\n" +
       "✅ *No caffeine*\n✅ *Made in India*\n✅ *Free delivery*\n\n" +
       "🔥 *Limited offer*\n" + offerLines(L) + "\n☕ Tea ready in *2-3 minutes*\n\n" +
-      "_Breathe better, every day._ Tap below 👇\n🌐 हिंदी: *Hindi* · తెలుగు: *Telugu*",
+      "_Breathe better, every day._ Tap below 👇",
     chooseIntro: "*Choose your TarOut* 👇\n\n" + productLines(L) + "\n\n🔥 *Limited offer* · 🚚 *Free delivery*",
     card: {
       bags: `*Herbal Tea Bags* 🍵\n*20 tea bags* · ready in *2-3 minutes*\n✅ *No caffeine*\n✅ *Mulethi, Green Tea, Sunthi, Pippali* & more`,
@@ -213,7 +213,7 @@ TX.hi = (() => {
       "आयुर्वेदिक हर्बल *लंग डिटॉक्स*, खास तौर पर *धूम्रपान करने वालों, धूम्रपान छोड़ चुके लोगों और शहर में रोज़ सफ़र करने वालों* के लिए।\n\n" +
       "✅ *कैफीन नहीं*\n✅ *भारत में निर्मित*\n✅ *फ्री डिलीवरी*\n\n" +
       "🔥 *सीमित समय का ऑफर*\n" + offerLines(L) + "\n☕ चाय सिर्फ़ *2-3 मिनट* में तैयार\n\n" +
-      "_हर दिन बेहतर सांस लें।_ नीचे टैप करें 👇\n🌐 English: *English* · తెలుగు: *Telugu*",
+      "_हर दिन बेहतर सांस लें।_ नीचे टैप करें 👇",
     chooseIntro: "*अपना TarOut चुनें* 👇\n\n" + productLines(L) + "\n\n🔥 *सीमित समय का ऑफर* · 🚚 *फ्री डिलीवरी*",
     card: {
       bags: `*हर्बल टी बैग्स* 🍵\n*20 टी बैग* · *2-3 मिनट* में तैयार\n✅ *कैफीन नहीं*\n✅ *मुलेठी, ग्रीन टी, सोंठ, पिप्पली* और भी`,
@@ -284,7 +284,7 @@ TX.te = (() => {
       "ఆయుర్వేద హెర్బల్ *లంగ్ డిటాక్స్* — *ధూమపానం చేసేవారు, మానేసినవారు, నగరంలో రోజూ ప్రయాణించేవారి* కోసం.\n\n" +
       "✅ *కెఫిన్ లేదు*\n✅ *భారతదేశంలో తయారీ*\n✅ *ఉచిత డెలివరీ*\n\n" +
       "🔥 *పరిమిత కాల ఆఫర్*\n" + offerLines(L) + "\n☕ టీ కేవలం *2-3 నిమిషాల్లో* సిద్ధం\n\n" +
-      "_ప్రతిరోజూ మెరుగ్గా శ్వాస తీసుకోండి._ కింద నొక్కండి 👇\n🌐 English: *English* · हिंदी: *Hindi*",
+      "_ప్రతిరోజూ మెరుగ్గా శ్వాస తీసుకోండి._ కింద నొక్కండి 👇",
     chooseIntro: "*మీ TarOut ఎంచుకోండి* 👇\n\n" + productLines(L) + "\n\n🔥 *పరిమిత కాల ఆఫర్* · 🚚 *ఉచిత డెలివరీ*",
     card: {
       bags: `*హెర్బల్ టీ బ్యాగ్స్* 🍵\n*20 టీ బ్యాగులు* · *2-3 నిమిషాల్లో* సిద్ధం\n✅ *కెఫిన్ లేదు*\n✅ *ములేఠి, గ్రీన్ టీ, శొంఠి, పిప్పళ్లు* ఇంకా మరిన్ని`,
@@ -340,6 +340,10 @@ TX.te = (() => {
 // Customer language: remembered per phone number (en by default). Customers can type Hindi / Telugu / English, or just write in that script.
 const langOf = new Map();
 const T = (to) => TX[langOf.get(to) || "en"];
+const langPrompted = new Set();   // customers who were already offered the language buttons
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const LANG_PICK = "🌐 *Chat with us in your language*\n*अपनी भाषा में बात करें*\n*మీ భాషలో మాట్లాడండి*\n\n👇";
+const LANG_BUTTONS = [{ id: "lang_hi", title: "हिंदी" }, { id: "lang_te", title: "తెలుగు" }, { id: "lang_en", title: "English" }];
 const LANG_WORDS = [
   ["hi", /^(hindi|हिंदी|हिन्दी)$/i],
   ["te", /^(telugu|తెలుగు)$/i],
@@ -348,6 +352,7 @@ const LANG_WORDS = [
 
 // Typed words -> answer. First match wins. (Common Hindi words included.)
 const KEYWORDS = [
+  ["language", /\blanguage\b|bhasha|भाषा|భాష/],
   ["human", /human|\bagent\b|\bperson\b|call me|talk to|speak to|complaint|support|problem|baat|बात|मदद|సహాయం|మాట్లాడ/],
   ["returns", /return|refund|replace|cancel|damage|wrong|रिफंड|वापस|రీఫండ్|తిరిగి ఇ/],
   ["payment", /\bcod\b|cash|payment|pay\b|upi|card|भुगतान|पेमेंट|చెల్లింపు|పేమెంట్/],
@@ -438,10 +443,19 @@ const sendList = (to, body, buttonLabel, rows) =>
   });
 
 // fallback = true: short "thanks for your message" version (no big picture)
-const sendWelcome = (to, fallback = false) => {
+const sendLangPicker = (to) => sendButtons(to, LANG_PICK, LANG_BUTTONS);
+// Sent once per customer, a couple of seconds after the first welcome so the picture arrives first
+async function offerLanguage(to) {
+  if (langPrompted.has(to)) return;
+  langPrompted.add(to);
+  await sleep(2500);
+  await sendLangPicker(to);
+}
+
+const sendWelcome = async (to, fallback = false) => {
   const L = T(to);
   if (!fallback) logLead("welcome_shown", to);
-  return fallback
+  const sent = fallback
     ? sendButtons(to, L.fallback, [
         { id: "shop", title: L.btn.shop },
         { id: "ingredients", title: L.btn.ingredients },
@@ -452,6 +466,9 @@ const sendWelcome = (to, fallback = false) => {
         { id: "benefits", title: L.btn.benefits },
         { id: "ingredients", title: L.btn.ingredients },
       ], photo(PHOTOS.welcome));
+  const ok = await sent;
+  if (!fallback) offerLanguage(to).catch((e) => console.error(e));
+  return ok;
 };
 
 const sendNextSteps = (to) =>
@@ -655,13 +672,21 @@ async function handle(from, id, text) {
     const word = t.replace(/[\s.!]+/g, "");
     const pick = LANG_WORDS.find(([, re]) => re.test(word));
     if (pick) {
-      langOf.set(from, pick[0]);
+      langOf.set(from, pick[0]); langPrompted.add(from);
       logLead("language_set", from, s, pick[0]);
       reset(from);
       return sendWelcome(from);
     }
     const det = /[\u0C00-\u0C7F]/.test(text) ? "te" : /[\u0900-\u097F]/.test(text) ? "hi" : null;
     if (det && langOf.get(from) !== det) { langOf.set(from, det); logLead("language_set", from, s, det + " (detected)"); }
+  }
+
+  // Language buttons
+  if (id && id.startsWith("lang_") && TX[id.slice(5)]) {
+    langOf.set(from, id.slice(5)); langPrompted.add(from);
+    logLead("language_set", from, s, id.slice(5));
+    reset(from);
+    return sendWelcome(from);
   }
 
   // Opt out of reminders
@@ -728,7 +753,13 @@ async function handle(from, id, text) {
   // Typed keywords
   const key = (KEYWORDS.find(([, re]) => re.test(t)) || [])[0];
   if (key === "human") return talkToHuman(from, s);
-  if (key === "products") { logLead("started", from, s); s.step = "pick_format"; return sendProducts(from, true); }
+  if (key === "language") return sendLangPicker(from);
+  if (key === "products") {
+    logLead("started", from, s); s.step = "pick_format";
+    const r = await sendProducts(from, true);
+    offerLanguage(from).catch((e) => console.error(e));
+    return r;
+  }
   if (key === "choose") { await sendText(from, T(from).formatHelp); return sendFormats(from); }
   if (key === "benefits") return sendBenefits(from);
   if (key === "howto") return sendHowTo(from);
